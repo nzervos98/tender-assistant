@@ -7,9 +7,9 @@ def test_dashboard_gates_all_profiles_to_admin_and_keeps_actions_next_to_filters
     dashboard_route = main[main.index('def dashboard('):main.index("@app.post('/ingest/run'")]
 
     assert 'request.state.current_user.is_admin' in template
-    assert 'href="/?profile_id=0&deadline_filter=active&user_status=all">Όλα τα προφίλ</a>' in template
+    assert '<option value="0" {% if not profile_id %}selected{% endif %}>Όλα τα προφίλ</option>' in template
     assert 'Φίλτρα & εισαγωγή' not in template
-    assert 'class="button dashboard-sidebar-toggle"' in template
+    assert 'data-filter-widget-toggle' in template
     assert 'class="dashboard-action-menu"' in template
     assert 'Εισαγωγή ΚΗΜΔΗΣ' in template
     assert 'Ανανέωση σχετικότητας' not in template
@@ -20,10 +20,10 @@ def test_dashboard_gates_all_profiles_to_admin_and_keeps_actions_next_to_filters
     assert 'Ευρύτερα / child CPV matches' in main
     assert 'Ακριβές match' in template
     assert 'Μερικό match' in template
-    assert 'match-filter-bar' in template
-    assert "match_filter_urls['exact_full']" in template
-    assert "match_filter_urls['exact_partial']" in template
-    assert "match_filter_urls['broad']" in template
+    assert 'name="match_type" value="{{ key }}"' in template
+    assert "('exact_full', 'Ακριβές'" in template
+    assert "('exact_partial', 'Μερικό'" in template
+    assert "('broad', 'Child / broad'" in template
     assert 'pagination.previous_url' in template
     assert 'pagination.next_url' in template
     assert 'summary.opportunities' in template
@@ -73,7 +73,7 @@ def test_dashboard_sidebar_is_compact_and_notes_are_not_buried_in_more_details()
     assert 'class="sidebar-filter-more"' in sidebar
     assert 'class="drawer-section sidebar-tools"' not in sidebar
     assert 'class="dashboard-action-menu"' in template
-    assert 'Φίλτρα{% if active_filters %}<span class="filter-count">' in template
+    assert 'dashboard-filter-widget' in template
     assert '>Σύνοψη</label>' not in template
     assert '<div class="result-note">' in template
     assert "'Επεξεργασία σημείωσης' if s.user_notes else 'Προσθήκη σημείωσης'" in template
@@ -85,10 +85,40 @@ def test_dashboard_exposes_latest_new_before_more_filters_and_multi_nuts_pickers
 
     latest_position = template.index('name="new_from_last_ingest"')
     more_position = template.index('<details class="sidebar-filter-more"')
-    assert latest_position < more_position
+    aside_position = template.index('</aside>')
+    assert latest_position > aside_position
+    assert more_position < aside_position
     assert "nuts_multi_picker('region', 'dashboard-region', 'Περιοχή NUTS'" in template
     assert "name='authority_region'" not in template
-    assert 'Αντιστοίχιση με τόπο εκτέλεσης ή έδρα φορέα.' in template
+    assert template.count('type="checkbox" name="new_from_last_ingest"') == 1
+
+
+def test_dashboard_filter_panel_contains_search_match_filters_and_selectable_map():
+    template = Path('app/templates/dashboard.html').read_text(encoding='utf-8')
+    geojson = Path('app/static/nuts_level2_greece.geojson').read_text(encoding='utf-8')
+    base = Path('app/templates/base.html').read_text(encoding='utf-8')
+    main = Path('app/main.py').read_text(encoding='utf-8')
+
+    assert 'dashboard-filter-form' in template
+    assert 'name="q"' in template
+    assert 'data-map-toggle' in template
+    assert 'data-nuts-map' in template
+    assert 'data-nuts-code' in template
+    assert 'data-nuts-map data-geojson-url="/static/nuts_level2_greece.geojson">' in template
+    assert 'data-deadline-calendar' in template
+    assert 'data-calendar-prev' in template
+    assert 'title = `${count} διαγωνισμοί λήγουν`' in template
+    assert "@app.get('/api/dashboard/deadline-counts'" in main
+    assert 'NUTS_ID' in geojson
+    assert "app.mount('/static'" in main
+    assert '.dashboard-shell { display:block; }' in base
+    assert '.dashboard-shell > .side-drawer { position:fixed' in base
+    assert 'data-filter-widget-toggle aria-controls="dashboard-filter-drawer" aria-expanded="false"' in template
+    assert 'addEventListener(\'change\'' in template
+    assert 'replaceWith(nextMain)' in template
+    assert 'Εφαρμογή φίλτρων' not in template
+    assert 'dashboard-match-filter' in template
+    assert 'form="dashboard-filter-form"' in template
 
 
 def test_dashboard_filter_reset_and_job_progress_follow_the_full_workflow():

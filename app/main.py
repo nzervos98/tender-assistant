@@ -16,9 +16,10 @@ from fastapi import Depends, FastAPI, Form, HTTPException, Query, Request, statu
 import httpx
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response, StreamingResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
-from sqlalchemy import String, and_, case, cast, exists, func, not_, or_, text
+from sqlalchemy import Date, String, and_, case, cast, exists, func, not_, or_, text
 from sqlalchemy.orm import Session, aliased, joinedload
 
 from app.config import get_settings
@@ -84,6 +85,7 @@ app = FastAPI(
     openapi_url=_openapi_url,
 )
 templates = Jinja2Templates(directory='app/templates')
+app.mount('/static', StaticFiles(directory='app/static'), name='static')
 security = HTTPBasic(auto_error=False)
 logger = logging.getLogger(__name__)
 _LOGIN_FAILURES: dict[str, list[float]] = {}
@@ -1479,16 +1481,17 @@ def dashboard(
         .all()
     )
     match_counts = {'exact_full': 0, 'exact_partial': 0, 'broad': 0, 'none': 0}
+    all_match_count = 0
     for category, count in category_rows:
-        if category in match_counts:
-            match_counts[category] = count
+        all_match_count += count
+        match_counts[category if category in match_counts else 'none'] += count
 
-    match_counts['all'] = query.count()
+    match_counts['all'] = all_match_count
 
     page_query = query
     if match_type != 'all':
         page_query = page_query.filter(TenderScore.cpv_match_type == match_type)
-    total_results = page_query.count()
+    total_results = match_counts.get(match_type, all_match_count)
     total_pages = max(1, math.ceil(total_results / DASHBOARD_PAGE_SIZE))
     page = max(1, min(page, total_pages))
     start_index = (page - 1) * DASHBOARD_PAGE_SIZE
@@ -1630,6 +1633,53 @@ def dashboard(
     )
 
 
+@app.get('/api/dashboard/deadline-counts', dependencies=[AuthDep])
+def dashboard_deadline_counts(
+    request: Request,
+    db: Session = DbDep,
+    profile_id: str = '',
+    month: str = '',
+) -> JSONResponse:
+    current_user = current_user_from_request(request)
+    if not re.fullmatch(r'\d{4}-\d{2}', month):
+        raise HTTPException(status_code=422, detail='Month must use YYYY-MM format')
+    try:
+        year, month_number = (int(part) for part in month.split('-', 1))
+        month_start = date(year, month_number, 1)
+        next_month = date(year + (month_number == 12), 1 if month_number == 12 else month_number + 1, 1)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail='Invalid month') from exc
+
+    profiles = _visible_profiles_query(db, current_user).all()
+    selected_profile_id = _default_dashboard_profile_id(current_user, profiles, profile_id)
+    if selected_profile_id and _get_visible_profile(db, current_user, selected_profile_id) is None:
+        raise HTTPException(status_code=404, detail='Profile not found')
+
+    local_deadline_day = cast(func.timezone(get_settings().app_timezone or 'Europe/Athens', Tender.final_submission_date), Date)
+    query = (
+        db.query(local_deadline_day.label('deadline_day'), func.count(func.distinct(Tender.id)))
+        .join(TenderScore, TenderScore.tender_id == Tender.id)
+        .join(ClientProfile, ClientProfile.id == TenderScore.profile_id)
+        .filter(
+            Tender.source == 'khmdhs_notice',
+            Tender.cancelled.is_(False),
+            Tender.final_submission_date >= local_day_start(month_start),
+            Tender.final_submission_date < local_day_start(next_month),
+        )
+    )
+    if selected_profile_id:
+        query = query.filter(TenderScore.profile_id == selected_profile_id)
+    elif not current_user.is_admin:
+        query = query.filter(ClientProfile.owner_user_id == current_user.id)
+
+    counts = {
+        day.isoformat(): int(count)
+        for day, count in query.group_by(local_deadline_day).all()
+        if day is not None
+    }
+    return JSONResponse({'month': month, 'counts': counts})
+
+
 @app.post('/ingest/run', dependencies=[AuthDep])
 def run_ingest_now(
     request: Request,
@@ -1700,6 +1750,13 @@ def early_signals(
     proc_status: str = 'all',
     match_type: str = 'all',
     q: str = '',
+    amount_from: str = '',
+    amount_to: str = '',
+    request_date_from: str = '',
+    request_date_to: str = '',
+    delivery_date_from: str = '',
+    delivery_date_to: str = '',
+    nuts_code: str = '',
     page: int = 1,
     job_id: str = '',
     job_created: str = '',
@@ -1719,6 +1776,13 @@ def early_signals(
     if stage not in {'converted', 'all'}:
         proc_status = 'all'
     match_type = match_type if match_type in DASHBOARD_MATCH_TYPES else 'all'
+    amount_from_value = _parse_float(amount_from)
+    amount_to_value = _parse_float(amount_to)
+    request_date_from, request_date_from_value = _dashboard_date(request_date_from)
+    request_date_to, request_date_to_value = _dashboard_date(request_date_to)
+    delivery_date_from, delivery_date_from_value = _dashboard_date(delivery_date_from)
+    delivery_date_to, delivery_date_to_value = _dashboard_date(delivery_date_to)
+    nuts_code = nuts_code.strip().upper()
     base = (
         db.query(TenderScore)
         .options(
@@ -1740,6 +1804,25 @@ def early_signals(
         base = base.filter(Tender.signal_stage == stage)
     if match_type != 'all':
         base = base.filter(TenderScore.cpv_match_type == match_type)
+    if amount_from_value is not None:
+        base = base.filter(Tender.total_cost_without_vat >= amount_from_value)
+    if amount_to_value is not None:
+        base = base.filter(Tender.total_cost_without_vat <= amount_to_value)
+    if request_date_from_value is not None:
+        base = base.filter(Tender.submission_date >= local_day_start(request_date_from_value))
+    if request_date_to_value is not None:
+        base = base.filter(Tender.submission_date < local_day_start(request_date_to_value + timedelta(days=1)))
+    # These fields are retained in the original KIMDIS response. JSON scalar
+    # extraction keeps the filters portable without a schema migration.
+    delivery_date_expr = Tender.raw['procurementDeliveryDate'].as_string()
+    if delivery_date_from_value is not None:
+        base = base.filter(delivery_date_expr >= delivery_date_from_value.isoformat())
+    if delivery_date_to_value is not None:
+        base = base.filter(delivery_date_expr <= delivery_date_to_value.isoformat())
+    if nuts_code:
+        nuts_expr = Tender.raw['nutsCode']['key'].as_string()
+        # NUTS prefixes are hierarchical: e.g. EL30 also covers EL301/EL302.
+        base = base.filter(func.upper(nuts_expr).startswith(nuts_code))
     q_clean = q.strip()
     if q_clean:
         pattern = f'%{q_clean}%'
@@ -1903,7 +1986,13 @@ def early_signals(
             signal_groups.append(group)
 
     def page_url(number: int, **updates: object) -> str:
-        params: dict[str, object] = {'profile_id': selected_profile_id or 0, 'stage': stage, 'proc_status': proc_status, 'match_type': match_type, 'q': q_clean, 'page': number}
+        params: dict[str, object] = {
+            'profile_id': selected_profile_id or 0, 'stage': stage, 'proc_status': proc_status,
+            'match_type': match_type, 'q': q_clean, 'amount_from': amount_from,
+            'amount_to': amount_to, 'request_date_from': request_date_from,
+            'request_date_to': request_date_to, 'delivery_date_from': delivery_date_from,
+            'delivery_date_to': delivery_date_to, 'nuts_code': nuts_code, 'page': number,
+        }
         params.update(updates)
         return '/signals?' + urlencode({key: value for key, value in params.items() if value not in ('', None)})
 
@@ -1921,6 +2010,17 @@ def early_signals(
         active_filters.append({'label': signal_filter_labels['match_type'].get(match_type, match_type), 'url': page_url(1, match_type='all')})
     if q_clean:
         active_filters.append({'label': f'Αναζήτηση: {q_clean}', 'url': page_url(1, q='')})
+    for name, value, label in (
+        ('amount_from', amount_from, f'Ποσό από {amount_from} €'),
+        ('amount_to', amount_to, f'Ποσό έως {amount_to} €'),
+        ('request_date_from', request_date_from, f'Καταχώριση από {request_date_from}'),
+        ('request_date_to', request_date_to, f'Καταχώριση έως {request_date_to}'),
+        ('delivery_date_from', delivery_date_from, f'Ανάγκη από {delivery_date_from}'),
+        ('delivery_date_to', delivery_date_to, f'Ανάγκη έως {delivery_date_to}'),
+        ('nuts_code', nuts_code, f'NUTS φορέα: {nuts_code}'),
+    ):
+        if value:
+            active_filters.append({'label': label, 'url': page_url(1, **{name: ''})})
 
     return templates.TemplateResponse(request, 'signals.html', {
         'request': request,
@@ -1940,6 +2040,13 @@ def early_signals(
         'signal_stage_labels': SIGNAL_STAGE_LABELS,
         'match_type': match_type,
         'q': q,
+        'amount_from': amount_from,
+        'amount_to': amount_to,
+        'request_date_from': request_date_from,
+        'request_date_to': request_date_to,
+        'delivery_date_from': delivery_date_from,
+        'delivery_date_to': delivery_date_to,
+        'nuts_code': nuts_code,
         'active_filters': active_filters,
         'page_url': page_url,
         'return_to_url': request.url.path + (f'?{request.url.query}' if request.url.query else ''),

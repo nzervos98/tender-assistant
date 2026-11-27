@@ -17,11 +17,15 @@
   {% set job_complete_url = '/?profile_id=' ~ (profile_id or 0) %}
   {% include '_job_progress.html' %}
 {% endif %}
-<input type="checkbox" id="dashboard-drawer-toggle" class="drawer-toggle" aria-hidden="true">
+<input type="checkbox" id="dashboard-drawer-toggle" class="drawer-toggle" aria-hidden="true" tabindex="-1">
 <label class="drawer-backdrop" for="dashboard-drawer-toggle" aria-label="Κλείσιμο μενού"></label>
+<button class="dashboard-filter-widget" type="button" data-filter-widget-toggle aria-controls="dashboard-filter-drawer" aria-expanded="false">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg>
+  <span>Φίλτρα</span>{% if active_filters %}<span class="filter-count">{{ active_filters|length }}</span>{% endif %}
+</button>
 
 <div class="dashboard-shell">
-<aside class="side-drawer" aria-label="Φίλτρα και ενέργειες dashboard">
+<aside class="side-drawer" id="dashboard-filter-drawer" role="dialog" aria-modal="true" aria-label="Φίλτρα και ενέργειες dashboard" tabindex="-1">
   <div class="drawer-head">
     <div>
       <h2>Αναζήτηση</h2>
@@ -31,12 +35,11 @@
         <p class="muted">Προβολή διαχειριστή: όλα τα προφίλ</p>
       {% endif %}
     </div>
-    <label class="button light drawer-close" for="dashboard-drawer-toggle">Κλείσιμο</label>
+    <button class="button light drawer-close" type="button" data-filter-widget-close>Κλείσιμο</button>
   </div>
 
-  <form class="drawer-section" method="get" action="/">
+  <form id="dashboard-filter-form" class="drawer-section dashboard-filter-form" method="get" action="/">
     <h3>Φίλτρα</h3>
-    <input type="hidden" name="match_type" value="{{ match_type }}">
     <label class="field">Προφίλ
       <select name="profile_id">
         {% if request.state.current_user is defined and request.state.current_user.is_admin %}
@@ -44,18 +47,28 @@
         {% endif %}
         {% for p in profiles %}<option value="{{ p.id }}" {% if profile_id == p.id %}selected{% endif %}>{{ p.name }}{% if not p.is_active %} (ανενεργό){% endif %}</option>{% endfor %}
       </select>
-      
     </label>
-    <label class="field"><span class="field-label">Προθεσμία <button type="button" class="help-tip" data-tip="Ενεργά περιλαμβάνει διαγωνισμούς χωρίς γνωστή προθεσμία. Τα ακυρωμένα εξαιρούνται." aria-label="Πώς λειτουργεί το φίλτρο προθεσμίας;">?</button></span>
+    <label class="field">Αναζήτηση
+      <input type="search" name="q" value="{{ q }}" placeholder="Τίτλος, φορέας, ΑΔΑΜ ή CPV" autocomplete="off">
+    </label>
+    <label class="field"><span class="field-label">Προθεσμία <button type="button" class="help-tip" data-tip="Τα ενεργά περιλαμβάνουν διαγωνισμούς χωρίς γνωστή προθεσμία. Τα ακυρωμένα εξαιρούνται." aria-label="Πώς λειτουργεί το φίλτρο προθεσμίας;">?</button></span>
       <select name="deadline_filter">
         {% for key, label in deadline_filters.items() %}<option value="{{ key }}" {% if deadline_filter == key %}selected{% endif %}>{{ label }}</option>{% endfor %}
       </select>
     </label>
-    <label class="field"><span class="field-label">Νέα για το προφίλ <button type="button" class="help-tip" data-tip="Πρώτη σύνδεση με αυτό το προφίλ στην τελευταία εισαγωγή, ακόμη κι αν ο διαγωνισμός υπήρχε ήδη σε άλλο προφίλ." aria-label="Πώς υπολογίζονται τα νέα;">?</button></span>
-      <span><input type="checkbox" name="new_from_last_ingest" value="1" {% if new_from_last_ingest %}checked{% endif %}> Μόνο όσα συνδέθηκαν πρώτη φορά με το προφίλ</span>
-    </label>
-    <details class="sidebar-filter-more" {% if user_status != 'all' or region or deadline_from or deadline_to %}open{% endif %}>
-      <summary>Περισσότερα φίλτρα</summary>
+    <section class="sidebar-filter-group sidebar-region-section" aria-labelledby="dashboard-region-heading">
+      <div class="sidebar-region-heading"><h4 id="dashboard-region-heading">Περιοχές</h4><span class="muted">προαιρετικό</span></div>
+      {{ nuts_multi_picker('region', 'dashboard-region', 'Περιοχή NUTS', region, nuts_options_grouped, 'Όλες οι περιοχές.', false) }}
+      <button class="button light sidebar-map-toggle" type="button" data-map-toggle aria-expanded="true" aria-controls="dashboard-region-map">Απόκρυψη χάρτη</button>
+      <div class="nuts-map-panel" id="dashboard-region-map" data-nuts-map data-geojson-url="/static/nuts_level2_greece.geojson">
+        <div class="nuts-map-status" data-map-status role="status" aria-live="polite"></div>
+        <svg class="nuts-map-svg" data-map-svg viewBox="0 0 460 490" role="group" aria-label="Χάρτης περιφερειών Ελλάδας"></svg>
+        <small>Όρια NUTS 2 (1:3M) · <a href="https://gisco-services.ec.europa.eu/distribution/v2/nuts/nuts-2024-files.html" target="_blank" rel="noopener">Eurostat / GISCO 2024</a></small>
+      </div>
+    </section>
+
+    <details class="sidebar-filter-more" {% if user_status != 'all' or deadline_from or deadline_to %}open{% endif %}>
+      <summary>Κατάσταση και ημερομηνίες</summary>
       <div class="sidebar-filter-more-body">
     <label class="field"><span class="field-label">Κατάσταση <button type="button" class="help-tip" data-tip="Η κατάσταση ορίζεται από τον χρήστη. Το «Νέο για το προφίλ» είναι ξεχωριστή ένδειξη." aria-label="Τι σημαίνει κατάσταση;">?</button></span>
       <select name="user_status">
@@ -65,18 +78,24 @@
     </label>
     <div class="date-filter-grid">
       <label class="field">Λήξη από
-        <input class="date-input" type="text" name="deadline_from" value="{{ deadline_from|date_input }}" placeholder="ηη/μμ/εεεε" inputmode="numeric" autocomplete="off">
+        <span class="date-field"><input class="date-input" type="text" name="deadline_from" value="{{ deadline_from|date_input }}" placeholder="ηη/μμ/εεεε" inputmode="numeric" autocomplete="off"><button class="calendar-open" type="button" data-calendar-target="deadline_from" aria-label="Άνοιγμα ημερολογίου">▦</button></span>
       </label>
       <label class="field">Λήξη έως
-        <input class="date-input" type="text" name="deadline_to" value="{{ deadline_to|date_input }}" placeholder="ηη/μμ/εεεε" inputmode="numeric" autocomplete="off">
+        <span class="date-field"><input class="date-input" type="text" name="deadline_to" value="{{ deadline_to|date_input }}" placeholder="ηη/μμ/εεεε" inputmode="numeric" autocomplete="off"><button class="calendar-open" type="button" data-calendar-target="deadline_to" aria-label="Άνοιγμα ημερολογίου">▦</button></span>
       </label>
     </div>
-    {{ nuts_multi_picker('region', 'dashboard-region', 'Περιοχή NUTS', region, nuts_options_grouped, 'Δεν έχει επιλεγεί περιοχή.') }}
-    <p class="hint">Αντιστοίχιση με τόπο εκτέλεσης ή έδρα φορέα.</p>
+    <div class="deadline-calendar" data-deadline-calendar data-api-url="/api/dashboard/deadline-counts" hidden>
+      <div class="deadline-calendar-head"><button type="button" data-calendar-prev aria-label="Προηγούμενος μήνας">‹</button><strong data-calendar-month></strong><button type="button" data-calendar-next aria-label="Επόμενος μήνας">›</button></div>
+      <div class="deadline-calendar-weekdays" aria-hidden="true"><span>Δε</span><span>Τρ</span><span>Τε</span><span>Πε</span><span>Πα</span><span>Σα</span><span>Κυ</span></div>
+      <div class="deadline-calendar-days" data-calendar-days role="grid" aria-label="Ημερολόγιο προθεσμιών"></div>
+    </div>
       </div>
     </details>
-    <button type="submit">Εφαρμογή</button>
-    <a class="button light" href="/">Καθαρισμός φίλτρων</a>
+    <div class="dashboard-filter-actions">
+      <button type="submit" class="sr-only">Ενημέρωση αποτελεσμάτων</button>
+      <span class="filter-feedback" data-filter-feedback role="status" aria-live="polite"></span>
+      <a class="button light" href="/?profile_id={{ profile_id or 0 }}">Καθαρισμός</a>
+    </div>
   </form>
 
   {% if selected_profile %}
@@ -118,9 +137,6 @@
     {% endif %}
   </div>
   <div class="actions-row">
-    <label class="button dashboard-sidebar-toggle" for="dashboard-drawer-toggle">
-      Φίλτρα{% if active_filters %}<span class="filter-count">{{ active_filters|length }}</span>{% endif %}
-    </label>
     <details class="dashboard-action-menu">
       <summary class="button light">Εισαγωγή ΚΗΜΔΗΣ</summary>
       <div class="dashboard-action-popover">
@@ -146,27 +162,347 @@
   <a href="/signals?profile_id={{ profile_id or 0 }}">Πρώιμα σήματα <span class="count-pill">{{ summary.early_signals_active }}</span></a>
 </nav>
 
-<form class="results-search-form" method="get" action="/" role="search" data-live-search>
-  {% for name, value in request.query_params.multi_items() if name not in ('q', 'page', 'job_id', 'job_created', 'min_score') %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
-  <label class="sr-only" for="dashboard-results-search">Αναζήτηση σε διαγωνισμούς</label>
-  <input id="dashboard-results-search" type="search" name="q" value="{{ q }}" placeholder="Αναζήτηση σε τίτλο, φορέα, ΑΔΑΜ ή CPV…" autocomplete="off">
-  <button type="submit">Αναζήτηση</button>
-  {% if q %}<button class="button light" type="button" data-clear-search>Καθαρισμός</button>{% endif %}
-</form>
 <script>
 (() => {
-  const form = document.querySelector('[data-live-search]');
+  const form = document.querySelector('.dashboard-filter-form');
   const input = form?.querySelector('input[name="q"]');
-  if (!form || !input) return;
+  const feedback = form?.querySelector('[data-filter-feedback]');
+  const filterWidget = document.querySelector('[data-filter-widget-toggle]');
+  if (!form || !feedback) return;
   let timer;
-  input.addEventListener('input', () => {
+  let activeController;
+  const schedule = delay => {
     clearTimeout(timer);
-    timer = setTimeout(() => form.requestSubmit(), 450);
+    timer = setTimeout(updateResults, delay);
+  };
+  const requestUrl = () => {
+    const url = new URL(form.action, window.location.href);
+    const params = new URLSearchParams(new FormData(form));
+    params.delete('page');
+    url.search = params.toString();
+    return url;
+  };
+  const refreshMatchCounts = responseDocument => {
+    responseDocument.querySelectorAll('[data-match-count]').forEach(newCount => {
+      const oldCount = document.querySelector(`[data-match-count="${newCount.dataset.matchCount}"]`);
+      if (oldCount) oldCount.textContent = newCount.textContent;
+    });
+  };
+  async function updateResults() {
+    const url = requestUrl();
+    activeController?.abort();
+    activeController = new AbortController();
+    const currentMain = document.querySelector('.dashboard-main');
+    currentMain?.setAttribute('aria-busy', 'true');
+    currentMain?.classList.add('is-filtering');
+    feedback.textContent = 'Ενημέρωση αποτελεσμάτων…';
+    try {
+      const response = await fetch(url, {
+        headers: { 'X-Requested-With': 'XMLHttpRequest' },
+        credentials: 'same-origin',
+        signal: activeController.signal
+      });
+      if (!response.ok) throw new Error('filter request failed');
+      const html = await response.text();
+      const nextDocument = new DOMParser().parseFromString(html, 'text/html');
+      const nextMain = nextDocument.querySelector('.dashboard-main');
+      if (!nextMain) throw new Error('dashboard response missing');
+      const oldMain = document.querySelector('.dashboard-main');
+      oldMain?.replaceWith(nextMain);
+      refreshMatchCounts(nextDocument);
+      if (filterWidget) {
+        const count = nextDocument.querySelectorAll('.active-filter-chip').length;
+        let badge = filterWidget.querySelector('.filter-count');
+        if (count && !badge) {
+          badge = document.createElement('span');
+          badge.className = 'filter-count';
+          filterWidget.appendChild(badge);
+        }
+        if (badge) {
+          badge.textContent = String(count);
+          badge.hidden = !count;
+        }
+      }
+      window.history.replaceState({}, '', url.pathname + url.search);
+      feedback.textContent = nextMain.querySelector('.results-range')?.textContent.trim() || 'Δεν βρέθηκαν αποτελέσματα.';
+      nextMain.removeAttribute('aria-busy');
+      nextMain.classList.remove('is-filtering');
+    } catch (error) {
+      if (error.name === 'AbortError') return;
+      feedback.textContent = 'Η ενημέρωση απέτυχε. Η σελίδα θα φορτωθεί κανονικά.';
+      HTMLFormElement.prototype.submit.call(form);
+    }
+  }
+  form.addEventListener('submit', event => { event.preventDefault(); updateResults(); });
+  form.addEventListener('change', event => {
+    if (event.target.matches('input[name="region"]')) schedule(320);
+    else if (event.target.matches('select, input[type="checkbox"], input[type="radio"]')) schedule(140);
   });
-  form.querySelector('[data-clear-search]')?.addEventListener('click', () => {
-    input.value = '';
-    form.requestSubmit();
+  form.addEventListener('input', event => {
+    if (event.target === input) schedule(350);
+    else if (event.target.matches('.date-input')) schedule(450);
   });
+  document.addEventListener('change', event => {
+    if (event.target.form === form && !form.contains(event.target)
+      && event.target.matches('input[name="match_type"], input[name="new_from_last_ingest"]')) schedule(140);
+  });
+  window.addEventListener('popstate', () => window.location.reload());
+})();
+</script>
+<script>
+(() => {
+  const state = document.getElementById('dashboard-drawer-toggle');
+  const widget = document.querySelector('[data-filter-widget-toggle]');
+  const panel = document.getElementById('dashboard-filter-drawer');
+  const close = document.querySelector('[data-filter-widget-close]');
+  if (!state || !widget || !panel) return;
+  const setOpen = open => {
+    if (state.checked === open) return;
+    state.checked = open;
+    state.dispatchEvent(new Event('change', { bubbles: true }));
+  };
+  state.addEventListener('change', () => {
+    const open = state.checked;
+    widget.setAttribute('aria-expanded', String(open));
+    document.body.classList.toggle('filter-widget-open', open);
+    if (open) requestAnimationFrame(() => panel.querySelector('input[name="q"]')?.focus());
+    else widget.focus();
+  });
+  widget.addEventListener('click', () => setOpen(!state.checked));
+  close?.addEventListener('click', () => setOpen(false));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && state.checked) setOpen(false);
+  });
+  panel.addEventListener('keydown', event => {
+    if (event.key !== 'Tab') return;
+    const focusable = Array.from(panel.querySelectorAll('button:not([disabled]),a[href],input:not([disabled]),select:not([disabled]),summary,[tabindex]:not([tabindex="-1"])'))
+      .filter(element => element.offsetParent !== null);
+    if (!focusable.length) return;
+    const first = focusable[0], last = focusable[focusable.length - 1];
+    if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
+    else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
+  });
+})();
+</script>
+<script>
+(() => {
+  const form = document.querySelector('.dashboard-filter-form');
+  const calendar = document.querySelector('[data-deadline-calendar]');
+  if (!form || !calendar) return;
+  const monthLabel = calendar.querySelector('[data-calendar-month]');
+  const daysGrid = calendar.querySelector('[data-calendar-days]');
+  const dateInputs = Object.fromEntries(Array.from(form.querySelectorAll('.date-input')).map(input => [input.name, input]));
+  const monthNames = new Intl.DateTimeFormat('el-GR', { month: 'long', year: 'numeric' });
+  let shownMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+  let targetName = 'deadline_from';
+  let countsController;
+
+  const monthKey = () => `${shownMonth.getFullYear()}-${String(shownMonth.getMonth() + 1).padStart(2, '0')}`;
+  const dayKey = day => `${shownMonth.getFullYear()}-${String(shownMonth.getMonth() + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const formatDate = day => `${String(day).padStart(2, '0')}/${String(shownMonth.getMonth() + 1).padStart(2, '0')}/${shownMonth.getFullYear()}`;
+  function monthFromInput(value) {
+    const match = value.match(/^(\d{2})\/(\d{2})\/(\d{4})$/);
+    if (!match) return null;
+    const month = Number(match[2]);
+    const year = Number(match[3]);
+    return month >= 1 && month <= 12 ? new Date(year, month - 1, 1) : null;
+  }
+  function setTarget(name) {
+    targetName = name;
+    const parsed = monthFromInput(dateInputs[name]?.value || '');
+    if (parsed) shownMonth = parsed;
+    calendar.hidden = false;
+    loadCalendar();
+  }
+  function renderCalendar(counts = {}) {
+    monthLabel.textContent = monthNames.format(shownMonth);
+    daysGrid.replaceChildren();
+    const offset = (new Date(shownMonth.getFullYear(), shownMonth.getMonth(), 1).getDay() + 6) % 7;
+    const daysInMonth = new Date(shownMonth.getFullYear(), shownMonth.getMonth() + 1, 0).getDate();
+    for (let blank = 0; blank < offset; blank++) {
+      const spacer = document.createElement('span');
+      spacer.setAttribute('aria-hidden', 'true');
+      daysGrid.appendChild(spacer);
+    }
+    for (let day = 1; day <= daysInMonth; day++) {
+      const key = dayKey(day);
+      const count = Number(counts[key] || 0);
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'deadline-calendar-day';
+      if (count) button.classList.add('has-deadlines');
+      if (Object.values(dateInputs).some(input => input.value === formatDate(day))) button.classList.add('selected');
+      button.title = `${count} διαγωνισμοί λήγουν`;
+      button.setAttribute('aria-label', `${day} ${monthNames.format(shownMonth)} — ${count} διαγωνισμοί λήγουν`);
+      const dateNumber = document.createElement('span');
+      dateNumber.textContent = String(day);
+      button.appendChild(dateNumber);
+      if (count) {
+        const countBadge = document.createElement('small');
+        countBadge.textContent = String(count);
+        button.appendChild(countBadge);
+      }
+      button.addEventListener('click', () => {
+        const input = dateInputs[targetName];
+        if (!input) return;
+        input.value = formatDate(day);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+        calendar.hidden = true;
+      });
+      daysGrid.appendChild(button);
+    }
+  }
+  async function loadCalendar() {
+    countsController?.abort();
+    countsController = new AbortController();
+    renderCalendar();
+    const url = new URL(calendar.dataset.apiUrl, window.location.href);
+    url.searchParams.set('profile_id', form.querySelector('[name="profile_id"]')?.value || '0');
+    url.searchParams.set('month', monthKey());
+    try {
+      const response = await fetch(url, { credentials: 'same-origin', signal: countsController.signal });
+      if (!response.ok) throw new Error('calendar request failed');
+      const payload = await response.json();
+      renderCalendar(payload.counts || {});
+    } catch (error) {
+      if (error.name !== 'AbortError') renderCalendar();
+    }
+  }
+  form.querySelectorAll('.date-input').forEach(input => {
+    input.addEventListener('focus', () => setTarget(input.name));
+  });
+  form.querySelectorAll('[data-calendar-target]').forEach(button => {
+    button.addEventListener('click', () => setTarget(button.dataset.calendarTarget));
+  });
+  calendar.querySelector('[data-calendar-prev]').addEventListener('click', () => { shownMonth = new Date(shownMonth.getFullYear(), shownMonth.getMonth() - 1, 1); loadCalendar(); });
+  calendar.querySelector('[data-calendar-next]').addEventListener('click', () => { shownMonth = new Date(shownMonth.getFullYear(), shownMonth.getMonth() + 1, 1); loadCalendar(); });
+  form.querySelector('[name="profile_id"]').addEventListener('change', () => { if (!calendar.hidden) loadCalendar(); });
+  document.addEventListener('click', event => {
+    if (!calendar.hidden && !calendar.contains(event.target) && !event.target.closest('[data-calendar-target]') && !event.target.classList.contains('date-input')) calendar.hidden = true;
+  });
+})();
+</script>
+<script>
+(() => {
+  const root = document.querySelector('[data-nuts-map]');
+  const toggle = document.querySelector('[data-map-toggle]');
+  const svg = root?.querySelector('[data-map-svg]');
+  const status = root?.querySelector('[data-map-status]');
+  const picker = document.querySelector('[data-nuts-picker]');
+  if (!root || !toggle || !svg || !picker) return;
+  let mapPromise;
+  async function loadMap() {
+    if (svg.dataset.loaded || mapPromise) return mapPromise;
+    mapPromise = (async () => {
+      if (status) status.textContent = 'Φόρτωση χάρτη…';
+      try {
+        const response = await fetch(root.dataset.geojsonUrl, { credentials: 'same-origin' });
+        if (!response.ok) throw new Error('map request failed');
+        const geojson = await response.json();
+        drawMap(geojson);
+        svg.dataset.loaded = '1';
+        if (status) status.textContent = '';
+        picker.querySelectorAll('input[name="region"]').forEach(box => box.addEventListener('change', updateMapSelection));
+        updateMapSelection();
+      } catch (_error) {
+        if (status) status.textContent = 'Ο χάρτης δεν είναι διαθέσιμος.';
+      } finally {
+        mapPromise = null;
+      }
+    })();
+    return mapPromise;
+  }
+  toggle.addEventListener('click', () => {
+    const open = root.hidden;
+    root.hidden = !open;
+    toggle.setAttribute('aria-expanded', String(open));
+    toggle.textContent = open ? 'Απόκρυψη χάρτη' : 'Εμφάνιση χάρτη';
+    if (open) loadMap();
+  });
+  loadMap();
+
+  function drawMap(data) {
+    const features = data.features || [];
+    const points = [];
+    const visit = value => {
+      if (Array.isArray(value) && typeof value[0] === 'number' && typeof value[1] === 'number') points.push(value);
+      else if (Array.isArray(value)) value.forEach(visit);
+    };
+    features.forEach(feature => visit(feature.geometry?.coordinates || []));
+    const latMin = Math.min(...points.map(point => point[1]));
+    const latMax = Math.max(...points.map(point => point[1]));
+    const midLat = (latMin + latMax) / 2 * Math.PI / 180;
+    const project = ([lon, lat]) => [lon * Math.cos(midLat), -lat];
+    const projected = points.map(project);
+    const minX = Math.min(...projected.map(point => point[0]));
+    const maxX = Math.max(...projected.map(point => point[0]));
+    const minY = Math.min(...projected.map(point => point[1]));
+    const maxY = Math.max(...projected.map(point => point[1]));
+    const pad = 18, width = 460, height = 490;
+    const scale = Math.min((width - pad * 2) / (maxX - minX), (height - pad * 2) / (maxY - minY));
+    const xy = point => {
+      const [x, y] = project(point);
+      return [pad + (x - minX) * scale + (width - pad * 2 - (maxX - minX) * scale) / 2,
+        pad + (y - minY) * scale + (height - pad * 2 - (maxY - minY) * scale) / 2];
+    };
+    svg.replaceChildren();
+    features.forEach(feature => {
+      const code = feature.properties?.NUTS_ID;
+      if (!code) return;
+      const region = picker.querySelector(`input[name="region"][value^="${code} —"]`);
+      if (!region) return;
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      const polygons = feature.geometry.type === 'Polygon' ? [feature.geometry.coordinates] : feature.geometry.coordinates;
+      path.setAttribute('d', polygons.map(polygon => polygon.map(ring => ring.map((point, index) => {
+        const [x, y] = xy(point);
+        return `${index ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)}`;
+      }).join(' ') + ' Z').join(' ')).join(' '));
+      path.setAttribute('class', 'nuts-map-region');
+      path.setAttribute('data-nuts-code', code);
+      path.setAttribute('tabindex', '0');
+      path.setAttribute('role', 'button');
+      path.setAttribute('aria-label', `${region.closest('.region-card')?.dataset.regionLabel || code}. Επιλογή περιοχής`);
+      const title = document.createElementNS('http://www.w3.org/2000/svg', 'title');
+      const label = region.closest('.region-card')?.dataset.regionLabel || code;
+      title.textContent = label;
+      path.appendChild(title);
+      path.addEventListener('pointerenter', () => { if (status) status.textContent = label; });
+      path.addEventListener('focus', () => { if (status) status.textContent = label; });
+      const activate = () => {
+        const codePrefix = code;
+        const boxes = Array.from(picker.querySelectorAll('input[name="region"]'));
+        const selected = boxes.filter(box => box.checked && box.value.match(/^EL\d+/)?.[0].startsWith(codePrefix));
+        const direct = boxes.find(box => box.value.startsWith(`${code} —`));
+        const broader = boxes.find(box => {
+          const selectedCode = box.value.match(/^EL\d+/)?.[0] || '';
+          return box.checked && selectedCode.length < code.length && code.startsWith(selectedCode);
+        });
+        if (broader) {
+          if (status) status.textContent = `Ήδη καλύπτεται από ${broader.value}. Αφαιρέστε τη γενική περιοχή για πιο συγκεκριμένη επιλογή.`;
+          return;
+        }
+        const shouldSelect = !direct.checked;
+        selected.forEach(box => { box.checked = false; box.dispatchEvent(new Event('change', { bubbles: true })); });
+        direct.checked = shouldSelect;
+        direct.dispatchEvent(new Event('change', { bubbles: true }));
+        if (status) status.textContent = `${shouldSelect ? 'Επιλέχθηκε' : 'Αφαιρέθηκε'}: ${label}`;
+      };
+      path.addEventListener('click', activate);
+      path.addEventListener('keydown', event => {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); activate(); }
+      });
+      svg.appendChild(path);
+    });
+  }
+
+  function updateMapSelection() {
+    svg.querySelectorAll('[data-nuts-code]').forEach(path => {
+      const code = path.dataset.nutsCode;
+      const selected = Array.from(picker.querySelectorAll('input[name="region"]')).some(box => box.checked && box.value.match(/^EL\d+/)?.[0].startsWith(code));
+      path.classList.toggle('selected', selected);
+      path.setAttribute('aria-pressed', String(selected));
+    });
+  }
 })();
 </script>
 
@@ -177,15 +513,6 @@
   <a class="small-link" href="/?profile_id={{ profile_id or 0 }}&deadline_filter=active&user_status=all">Καθαρισμός όλων</a>
 </div>
 {% endif %}
-
-<div class="tabs profile-tabs">
-  {% if request.state.current_user is defined and request.state.current_user.is_admin %}
-    <a class="{% if not profile_id %}active{% endif %}" href="/?profile_id=0&deadline_filter=active&user_status=all">Όλα τα προφίλ</a>
-  {% endif %}
-  {% for p in profiles %}
-    <a class="{% if profile_id == p.id %}active{% endif %}" href="/?profile_id={{ p.id }}&deadline_filter=active&user_status=all">{{ p.name }}</a>
-  {% endfor %}
-</div>
 
 {% if active_profiles_count == 0 or profile_warning == 'no_active_profiles' %}
   <div class="warning">Δεν υπάρχει ενεργό προφίλ. Η ημερήσια εισαγωγή δεν θα φέρνει αποτελέσματα μέχρι να ενεργοποιηθεί τουλάχιστον ένα προφίλ.</div>
@@ -231,20 +558,30 @@
 {% endif %}
 
 <nav class="workflow-quick-links" aria-label="Γρήγορη πρόσβαση σε αποθηκευμένα αποτελέσματα">
-  <a class="latest-new" href="/?profile_id={{ profile_id or 0 }}&deadline_filter=active&user_status=all&new_from_last_ingest=1"><strong>{{ summary.new_items }}</strong> νέα για το προφίλ</a>
+  <label class="workflow-filter-toggle latest-new"><input type="checkbox" name="new_from_last_ingest" value="1" form="dashboard-filter-form" {% if new_from_last_ingest %}checked{% endif %}><strong>{{ summary.new_items }}</strong> νέα για το προφίλ</label>
   <a href="/?profile_id={{ profile_id or 0 }}&deadline_filter=all&user_status=saved"><strong>{{ summary.saved }}</strong> αποθηκευμένα</a>
   <a href="/?profile_id={{ profile_id or 0 }}&deadline_filter=all&user_status=reviewing"><strong>{{ summary.reviewing }}</strong> σε έλεγχο</a>
 </nav>
 
 {% if match_counts.exact_full or match_counts.exact_partial or match_counts.broad or match_counts.none %}
-<nav class="match-filter-bar" aria-label="Φίλτρο τύπου CPV αντιστοίχισης">
+<nav class="match-filter-bar dashboard-match-filter" aria-label="Φίλτρο τύπου CPV αντιστοίχισης">
   <strong>CPV match</strong>
-  <a class="all {{ 'active' if match_type == 'all' else '' }}" href="{{ match_filter_urls['all'] }}">Όλα <span>{{ match_counts.all }}</span></a>
-  <a class="exact-full {{ 'active' if match_type == 'exact_full' else '' }}" href="{{ match_filter_urls['exact_full'] }}">Ακριβές match <span>{{ match_counts.exact_full }}</span></a>
-  <a class="exact-partial {{ 'active' if match_type == 'exact_partial' else '' }}" href="{{ match_filter_urls['exact_partial'] }}">Μερικό match <span>{{ match_counts.exact_partial }}</span></a>
-  <a class="broad {{ 'active' if match_type == 'broad' else '' }}" href="{{ match_filter_urls['broad'] }}">Child / broad <span>{{ match_counts.broad }}</span></a>
-  {% if match_counts.none %}<a class="none {{ 'active' if match_type == 'none' else '' }}" href="{{ match_filter_urls['none'] }}">Χωρίς CPV <span>{{ match_counts.none }}</span></a>{% endif %}
+  {% for key, label, count in [
+    ('all', 'Όλα', match_counts.all),
+    ('exact_full', 'Ακριβές', match_counts.exact_full),
+    ('exact_partial', 'Μερικό', match_counts.exact_partial),
+    ('broad', 'Child / broad', match_counts.broad),
+    ('none', 'Χωρίς CPV', match_counts.none)
+  ] %}
+  <label class="dashboard-match-toggle">
+    <input type="radio" name="match_type" value="{{ key }}" form="dashboard-filter-form" {% if match_type == key %}checked{% endif %}>
+    <span>{{ label }}</span><em data-match-count="{{ key }}">{{ count }}</em>
+  </label>
+  {% endfor %}
 </nav>
+{% endif %}
+
+{% if match_counts.exact_full or match_counts.exact_partial or match_counts.broad or match_counts.none %}
 <div class="results-range">Εμφάνιση {{ pagination.start }}–{{ pagination.end }} από {{ pagination.total_results }}</div>
 {% endif %}
 

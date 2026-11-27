@@ -1,10 +1,12 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+from datetime import datetime, timezone
+from starlette.requests import Request
 
 from app.db import Base
 from app.jobs import ingest
-from app.main import dashboard_summary, templates
-from app.models import ClientProfile, Tender, TenderLink, TenderScore
+from app.main import dashboard_summary, early_signals, templates
+from app.models import AppUser, ClientProfile, Tender, TenderLink, TenderScore
 from app.services.early_signals import (
     linked_notice_references,
     merge_signal_record,
@@ -53,6 +55,51 @@ def test_early_signal_and_search_templates_compile():
     assert 'active_notice_count' in signals_template
     assert "'page_url': page_url" in early_signals_route
     assert 'user_status: str' not in early_signals_route
+
+
+def test_early_signal_filters_apply_amount_dates_and_nuts(monkeypatch, tmp_path):
+    db = _db(tmp_path)
+    admin = AppUser(username='signal-filter-admin', password_hash='x', role='admin', is_active=True)
+    profile = ClientProfile(slug='signal-filter-profile', name='Signal filters', cpv_codes=['72000000-5'], is_active=True)
+    db.add_all([admin, profile])
+    db.flush()
+    fixtures = [
+        ('keep', 1200, '2026-10-10', '2027-01-15', 'EL30'),
+        ('keep_child', 1200, '2026-10-10', '2027-01-15', 'EL301'),
+        ('wrong_nuts', 1200, '2026-10-10', '2027-01-15', 'EL51'),
+        ('wrong_amount', 9000, '2026-10-10', '2027-01-15', 'EL30'),
+        ('wrong_delivery', 1200, '2026-10-10', '2027-04-15', 'EL30'),
+    ]
+    for ref, amount, request_date, delivery_date, nuts in fixtures:
+        tender = Tender(
+            source='khmdhs_request', source_reference=ref, reference_number=f'26REQ{ref}',
+            title=ref, submission_date=datetime.fromisoformat(f'{request_date}T12:00:00+00:00'),
+            total_cost_without_vat=amount,
+            raw={'nutsCode': {'key': nuts}, 'procurementDeliveryDate': delivery_date},
+            signal_stage='initial', cpv_codes=['72000000-5'],
+        )
+        db.add(TenderScore(tender=tender, profile=profile, score=80, cpv_match_type='exact_full'))
+    db.commit()
+    monkeypatch.setattr('app.main.current_user_from_request', lambda _request: admin)
+    request = Request({
+        'type': 'http', 'method': 'GET', 'path': '/signals',
+        'query_string': f'profile_id={profile.id}&amount_from=1000&amount_to=2000&request_date_from=2026-10-01&request_date_to=2026-10-31&delivery_date_to=2027-02-01&nuts_code=el30'.encode(),
+        'headers': [],
+    })
+    request.state.current_user = admin
+
+    response = early_signals(
+        request=request, db=db, profile_id=str(profile.id), amount_from='1000', amount_to='2000',
+        request_date_from='2026-10-01', request_date_to='2026-10-31',
+        delivery_date_to='2027-02-01', nuts_code='el30',
+    )
+
+    assert response.context['pagination']['total_results'] == 2
+    assert {row.tender.source_reference for row in response.context['rows']} == {'keep', 'keep_child'}
+    assert len(response.context['active_filters']) == 6
+    nuts_filter = next(item for item in response.context['active_filters'] if item['label'].startswith('NUTS'))
+    assert 'nuts_code=' not in nuts_filter['url']
+    assert 'amount_from=1000' in nuts_filter['url']
 
 
 def test_signal_stage_is_monotonic_and_link_aware():
