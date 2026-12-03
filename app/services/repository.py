@@ -6,9 +6,11 @@ from sqlalchemy.orm import Session
 
 from app.models import Tender, TenderChange, TenderScore
 from app.services.text_normalizer import normalize_text_tree
+from app.services.write_lock import acquire_tender_write_lock
 
 
 def upsert_tender(db: Session, data: Dict[str, Any], *, ingest_run_id: str | None = None) -> Tender:
+    acquire_tender_write_lock(db)
     data = normalize_text_tree(data)
     tender = (
         db.query(Tender)
@@ -64,7 +66,7 @@ def upsert_tender(db: Session, data: Dict[str, Any], *, ingest_run_id: str | Non
             tender.is_new_in_latest_ingest = True
         else:
             # Existing ΑΔΑΜ returned again by KIMDIS is an update/duplicate, not "new" for the latest run.
-            tender.is_new_in_latest_ingest = False
+            tender.is_new_in_latest_ingest = tender.first_seen_ingest_run_id == ingest_run_id
 
     db.flush()
     return tender
@@ -78,6 +80,7 @@ def upsert_score(
     *,
     ingest_run_id: str | None = None,
 ) -> TenderScore:
+    acquire_tender_write_lock(db)
     score = (
         db.query(TenderScore)
         .filter(TenderScore.tender_id == tender_id, TenderScore.profile_id == profile_id)
@@ -102,7 +105,7 @@ def upsert_score(
         score.last_seen_ingest_run_id = ingest_run_id
         if not created:
             # Existing tender-score pair returned again is an update, not new for this profile.
-            score.is_new_in_latest_ingest = False
+            score.is_new_in_latest_ingest = score.first_seen_ingest_run_id == ingest_run_id
 
     db.flush()
     return score

@@ -318,6 +318,7 @@ class BackgroundJob(Base):
 
     id: Mapped[str] = mapped_column(String(40), primary_key=True)
     job_type: Mapped[str] = mapped_column(String(40), index=True)
+    queue_name: Mapped[str] = mapped_column(String(20), default='interactive', server_default='interactive', index=True)
     status: Mapped[str] = mapped_column(String(20), default='queued', index=True)
     lock_key: Mapped[str] = mapped_column(String(160), index=True)
     profile_id: Mapped[Optional[int]] = mapped_column(ForeignKey('client_profiles.id', ondelete='SET NULL'), index=True, nullable=True)
@@ -344,6 +345,8 @@ class ApiSyncCheckpoint(Base):
     total_pages: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     total_elements: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     cached_records: Mapped[List[Dict[str, Any]]] = mapped_column(JSONVariant, default=list)
+    applied_fingerprint: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    applied_record_count: Mapped[int] = mapped_column(Integer, default=0, server_default='0')
     date_from: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     date_to: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
     last_success_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True, index=True)

@@ -65,6 +65,26 @@ services:
     env_file: .env
     environment:
       DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      WORKER_ROLE: interactive
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    volumes:
+      - ./config:/app/config
+
+  worker-maintenance:
+    restart: unless-stopped
+    build:
+      context: .
+      args:
+        HTTP_PROXY: ${HTTP_PROXY:-}
+        HTTPS_PROXY: ${HTTPS_PROXY:-}
+        NO_PROXY: ${NO_PROXY:-localhost,127.0.0.1,postgres}
+    command: ["python", "-m", "app.jobs.scheduler"]
+    env_file: .env
+    environment:
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in .env}
+      WORKER_ROLE: maintenance
     depends_on:
       migrate:
         condition: service_completed_successfully

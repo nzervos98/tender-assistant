@@ -101,7 +101,7 @@ DEADLINE_FILTERS = {
 
 DASHBOARD_PAGE_SIZE = 20
 DASHBOARD_MATCH_TYPES = {'all', 'exact_full', 'exact_partial', 'broad', 'none'}
-EXPECTED_SCHEMA_REVISION = '0007_manual_watch_tracking'
+EXPECTED_SCHEMA_REVISION = '0009_worker_queues'
 
 
 def _session_secret() -> str:

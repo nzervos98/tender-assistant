@@ -331,6 +331,11 @@ def cpv_descendant_codes(code: str) -> list[str]:
     return descendants
 
 
+def cpv_has_children(code: str) -> bool:
+    """Check the cached adjacency index without walking the descendant tree."""
+    return bool(_children_by_parent().get((code or '').strip()))
+
+
 def cpv_covered_by_selected_parent_codes(selected_codes: Iterable[str]) -> set[str]:
     """Codes covered by selected parent CPVs, excluding exact selected codes."""
     selected = {str(code).strip() for code in selected_codes or [] if str(code).strip()}
