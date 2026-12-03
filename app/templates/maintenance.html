@@ -1,85 +1,39 @@
 {% extends "base.html" %}
 {% block content %}
-<div class="page-title"><h1>Συντήρηση βάσης</h1></div>
-
-<div class="card">
-  <h3>Κατάσταση συστήματος</h3>
-  <div class="stats-grid">
-    <div><strong>{{ stats.db_size }}</strong><span>μέγεθος βάσης</span></div>
-    <div><strong>{{ stats.tenders }}</strong><span>διαγωνισμοί στη βάση</span></div>
-    <div><strong>{{ stats.signals }}</strong><span>πρώιμα σήματα</span></div>
-    <div><strong>{{ stats.scores }}</strong><span>αξιολογήσεις ανά προφίλ</span></div>
-    <div><strong>{{ stats.latest_new }}</strong><span>νέα για τα προφίλ</span></div>
-    <div><strong>{{ stats.active_or_unknown }}</strong><span>ενεργά ή άγνωστης προθεσμίας</span></div>
-    <div><strong>{{ stats.expired }}</strong><span>ληγμένα στο ιστορικό</span></div>
-    <div><strong>{{ stats.cancelled }}</strong><span>ακυρωμένα / ματαιωμένα</span></div>
-    <div><strong>{{ stats.pdf_text_count }}</strong><span>με ανάλυση PDF</span></div>
-    <div><strong>{{ stats.active_profiles }}/{{ stats.profiles }}</strong><span>ενεργά προφίλ</span></div>
-  </div>
+<div class="page-title"><h1>Συντήρηση</h1><a class="button light" href="/admin">Διαχείριση</a></div>
+<div class="stats-grid">
+  <div><strong>{{ stats.db_size }}</strong><span>Μέγεθος βάσης</span></div>
+  <div><strong>{{ stats.tenders }}</strong><span>Διαγωνισμοί</span></div>
+  <div><strong>{{ stats.signals }}</strong><span>Πρώιμα σήματα</span></div>
+  <div><strong>{{ stats.pdf_text_count }}</strong><span>Αναλυμένα PDF</span></div>
 </div>
-
-<div class="grid">
-  <div class="card">
-    <h3>Τελευταία εισαγωγή</h3>
-    {% if stats.latest_ingest %}
-      <p><strong>{{ stats.latest_ingest.created_at|local_dt }}</strong></p>
-      <p class="muted">{{ stats.latest_ingest.message }}</p>
-      <div class="compact-list">
-        <div>Ελέγχθηκαν/ενημερώθηκαν: <strong>{{ stats.latest_ingest_payload.tenders or 0 }}</strong></div>
-        <div>Νέοι ΑΔΑΜ: <strong>{{ stats.latest_ingest_payload.new_tenders or 0 }}</strong></div>
-        <div>Αξιολογήσεις: <strong>{{ stats.latest_ingest_payload.scores or 0 }}</strong></div>
-        <div>Σχετικά αποτελέσματα: <strong>{{ stats.latest_ingest_payload.matches or 0 }}</strong></div>
-        {% if stats.latest_ingest_payload.khmdhs %}
-          <div>Σελίδες ΚΗΜΔΗΣ: <strong>{{ stats.latest_ingest_payload.khmdhs.pages_fetched or 0 }}</strong></div>
-          <div>CPV που ελέγχθηκαν: <strong>{{ stats.latest_ingest_payload.khmdhs.cpv_count or 0 }}</strong></div>
-        {% endif %}
-      </div>
-    {% else %}
-      <p class="muted">Δεν έχει καταγραφεί ακόμα ingest.</p>
-    {% endif %}
+<section class="card">
+  <h2>Αυτόματη ενημέρωση</h2>
+  <div class="compact-list">
+    <div>Ημερήσια εισαγωγή: <strong>{{ stats.schedule }}</strong></div>
+    <div>Παράθυρο αναζήτησης: <strong>{{ stats.ingest_days_back }} ημέρες</strong></div>
+    <div>Κοινό όριο ΚΗΜΔΗΣ: <strong>{{ stats.khmdhs_requests_per_minute }}/λεπτό</strong></div>
+    <div>Πρόσθετο όριο συντήρησης: <strong>{{ stats.khmdhs_maintenance_requests_per_minute }}/λεπτό</strong></div>
   </div>
-
-  <div class="card">
-    <h3>Προγραμματισμένη εισαγωγή <button type="button" class="help-tip" data-tip="Συνεχίζει από το τελευταίο checkpoint με μικρή επικάλυψη. Το πολυήμερο backfill γίνεται χωριστά." aria-label="Πώς συνεχίζεται η προγραμματισμένη εισαγωγή;">?</button></h3>
-    <div class="compact-list">
-      <div>Ώρα εκτέλεσης: <strong>{{ stats.schedule }}</strong></div>
-      <div>Παράθυρο αναζήτησης: <strong>{{ stats.ingest_days_back }} ημέρες</strong></div>
-      <div>Όριο αιτημάτων ΚΗΜΔΗΣ: <strong>{{ stats.khmdhs_requests_per_minute }}/min</strong></div>
-    </div>
-    <details class="muted" style="margin-top:12px">
-      <summary>Τεχνικές ρυθμίσεις</summary>
-      <div class="compact-list">
-        <div>Όριο σχετικότητας: <strong>{{ stats.match_threshold }}</strong></div>
-        <div>Μέγιστες σελίδες ΚΗΜΔΗΣ: <strong>{{ stats.khmdhs_max_pages }}</strong></div>
-        <div>Προσωρινή μνήμη ίδιου ερωτήματος: <strong>{{ stats.khmdhs_query_cache_hours }} ώρες</strong></div>
-        <div>Επικάλυψη συγχρονισμού: <strong>{{ stats.khmdhs_sync_overlap_days }} ημέρες</strong></div>
-        <div>Αυτόματη συνέχεια: <strong>{{ stats.khmdhs_continuation_delay_seconds }} δευτ.</strong>, έως {{ stats.khmdhs_continuation_max_attempts }} τμήματα</div>
-      </div>
-    </details>
+  <p><a href="/jobs">Εργασίες</a> · <a href="/activity">Ιστορικό</a></p>
+</section>
+<details class="card">
+  <summary>Τεχνικές ρυθμίσεις</summary>
+  <div class="compact-list">
+    <div>Σελίδες ανά αναζήτηση: <strong>{{ stats.khmdhs_max_pages }}</strong></div>
+    <div>Cache ερωτημάτων: <strong>{{ stats.khmdhs_query_cache_hours }} ώρες</strong></div>
+    <div>Επικάλυψη συγχρονισμού: <strong>{{ stats.khmdhs_sync_overlap_days }} ημέρες</strong></div>
+    <div>Καθυστέρηση συνέχειας: <strong>{{ stats.khmdhs_continuation_delay_seconds }} δευτ.</strong></div>
+    <div>Παύση μετά από <strong>{{ stats.khmdhs_continuation_max_attempts }}</strong> συνεχόμενα τμήματα, πριν από νέο κύκλο.</div>
   </div>
-</div>
-
-<div class="grid">
-  <div class="card">
-    <h3>Πηγές</h3>
-    <div class="compact-list">
-      {% for row in stats.source_counts %}
-        <div>{{ row.source }}: <strong>{{ row.count }}</strong></div>
-      {% else %}
-        <div>Δεν υπάρχουν ακόμα εγγραφές.</div>
-      {% endfor %}
-    </div>
+</details>
+<details class="card">
+  <summary>Δεδομένα βάσης</summary>
+  <div class="compact-list">
+    <div>Ενεργοί ή χωρίς προθεσμία: <strong>{{ stats.active_or_unknown }}</strong></div>
+    <div>Ληγμένοι: <strong>{{ stats.expired }}</strong></div>
+    <div>Ματαιωμένοι: <strong>{{ stats.cancelled }}</strong></div>
+    {% for row in stats.source_counts %}<div>{{ row.source }}: <strong>{{ row.count }}</strong></div>{% endfor %}
   </div>
-  <div class="card">
-    <h3>Καταστάσεις εργασίας</h3>
-    <div class="compact-list">
-      {% for row in stats.status_counts %}
-        <div>{{ row.status }}: <strong>{{ row.count }}</strong></div>
-      {% else %}
-        <div>Δεν υπάρχουν ακόμα αξιολογήσεις.</div>
-      {% endfor %}
-    </div>
-  </div>
-</div>
-
+</details>
 {% endblock %}

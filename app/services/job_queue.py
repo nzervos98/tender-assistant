@@ -20,8 +20,12 @@ from app.services.timezone import now_utc
 
 
 logger = logging.getLogger(__name__)
-JOB_TYPES = {'ingest', 'signal_reconciliation', 'rescore', 'pdf_analysis', 'cleanup'}
+JOB_TYPES = {'ingest', 'signal_reconciliation', 'rescore', 'pdf_analysis', 'cleanup', 'profile_delete'}
 ACTIVE_STATUSES = ('queued', 'running')
+
+
+class ProfileUnavailableError(ValueError):
+    pass
 
 
 def job_lock_key(
@@ -30,6 +34,8 @@ def job_lock_key(
     payload: dict[str, Any] | None = None,
     requested_by_user_id: int | None = None,
 ) -> str:
+    if job_type == 'profile_delete':
+        return f"profile_delete:target:{int((payload or {}).get('target_profile_id') or 0)}"
     if job_type == 'pdf_analysis':
         tender_id = int((payload or {}).get('tender_id') or 0)
         if not tender_id:
@@ -54,7 +60,11 @@ def enqueue_job(
     if job_type not in JOB_TYPES:
         raise ValueError(f'Unsupported background job type: {job_type}')
     payload = payload or {}
-    queue_name = queue_name or ('maintenance' if payload.get('scheduled') or job_type in {'cleanup', 'signal_reconciliation'} else 'interactive')
+    queue_name = queue_name or ('maintenance' if payload.get('scheduled') or job_type in {'cleanup', 'signal_reconciliation', 'profile_delete'} else 'interactive')
+    if profile_id is not None:
+        profile = db.get(ClientProfile, profile_id)
+        if profile is None or profile.deletion_pending:
+            raise ProfileUnavailableError('Το προφίλ έχει διαγραφεί ή είναι υπό διαγραφή.')
     if queue_name not in {'interactive', 'maintenance'}:
         raise ValueError('Invalid worker queue')
     lock_key = job_lock_key(job_type, profile_id, payload, requested_by_user_id)
@@ -144,6 +154,7 @@ def claim_next_job(db: Session, queue_name: str = 'all') -> BackgroundJob | None
             or_(BackgroundJob.available_at.is_(None), BackgroundJob.available_at <= now),
         )
         .order_by(
+            case((BackgroundJob.job_type == 'profile_delete', 0), else_=1),
             # Explicit user work should not sit behind periodic maintenance.
             case((BackgroundJob.requested_by_user_id.isnot(None), 0), else_=1),
             # Full early-signal reconciliation is intentionally lowest priority.
@@ -420,6 +431,17 @@ def _enqueue_due_signal_reconciliation() -> None:
 def execute_job(job: BackgroundJob) -> None:
     try:
         payload = job.payload or {}
+        if job.job_type in {'ingest', 'rescore'}:
+            # ON DELETE SET NULL must never broaden a scoped job to all profiles.
+            if job.profile_id is None and job.lock_key != f'{job.job_type}:profile:all':
+                _complete(job.id, error='Η εργασία ακυρώθηκε: το προφίλ έχει διαγραφεί.')
+                return
+            if job.profile_id is not None:
+                with SessionLocal() as guard_db:
+                    profile = guard_db.get(ClientProfile, job.profile_id)
+                    if profile is None or profile.deletion_pending:
+                        _complete(job.id, result={'cancelled': True, 'reason': 'profile_deleted'})
+                        return
         if job.job_type == 'ingest':
             continuation_attempt = max(0, int(payload.get('continuation_attempt') or 0))
             result = run_ingest(
@@ -433,6 +455,9 @@ def execute_job(job: BackgroundJob) -> None:
                 include_signal_reconciliation=False,
                 ingest_group_id=payload.get('ingest_group_id') or payload.get('root_ingest_job_id') or job.id,
             )
+            if result.get('cancelled'):
+                _complete(job.id, result=result)
+                return
             if result.get('continuation_required'):
                 _complete_with_ingest_continuation(
                     job,
@@ -490,11 +515,19 @@ def execute_job(job: BackgroundJob) -> None:
                 pdf_text = fetch_and_extract_pdf_text(tender.attachment_url, strict=True)
                 if not pdf_text:
                     raise RuntimeError('Δεν ήταν δυνατή η εξαγωγή κειμένου από το PDF.')
+                from app.services.write_lock import acquire_tender_write_lock
+                acquire_tender_write_lock(db)
+                db.expire_all()
+                tender = db.query(Tender).filter(Tender.id == tender_id).one_or_none()
+                if tender is None:
+                    db.rollback()
+                    _complete(job.id, result={'cancelled': True, 'reason': 'tender_deleted'})
+                    return
                 tender.pdf_text = pdf_text
                 profile_ids = sorted({int(value) for value in (payload.get('profile_ids') or []) if value})
                 profiles = (
                     db.query(ClientProfile)
-                    .filter(ClientProfile.id.in_(profile_ids))
+                    .filter(ClientProfile.id.in_(profile_ids), ClientProfile.deletion_pending.is_(False))
                     .all()
                     if profile_ids else []
                 )
@@ -528,10 +561,33 @@ def execute_job(job: BackgroundJob) -> None:
             result = run_scheduled_orphan_cleanup(
                 min_age_days=max(1, int(payload.get('min_age_days') or 30)),
             )
+        elif job.job_type == 'profile_delete':
+            from app.services.profile_deletion import delete_profile_batch
+            with SessionLocal() as db:
+                result = delete_profile_batch(db, int(payload.get('target_profile_id') or 0))
+                for key in ('scores_deleted', 'tenders_deleted'):
+                    result[key] = int(result.get(key) or 0) + int((job.result or {}).get(key) or 0)
+                if result.get('deleted'):
+                    log_event(db, 'profile_deleted', 'Ολοκληρώθηκε διαγραφή προφίλ',
+                        payload={'profile_id': payload.get('target_profile_id'), **result})
+                db.commit()
+            if result.get('deferred'):
+                with SessionLocal() as db:
+                    current = db.get(BackgroundJob, job.id)
+                    current.status = 'queued'
+                    current.available_at = now_utc() + timedelta(seconds=5)
+                    current.started_at = None
+                    current.heartbeat_at = None
+                    current.result = result
+                    db.commit()
+                return
         else:
             raise ValueError(f'Unsupported background job type: {job.job_type}')
         _complete(job.id, result=result)
     except Exception as exc:  # noqa: BLE001
+        if isinstance(exc, ProfileUnavailableError):
+            _complete(job.id, result={'cancelled': True, 'reason': 'profile_deleted'})
+            return
         logger.exception('Background job %s failed', job.id)
         _complete(job.id, error=f'{type(exc).__name__}: {exc}')
 

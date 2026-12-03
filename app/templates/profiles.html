@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block content %}
+{% if request.query_params.get('deletion_requested') %}<div class="notice">Το προφίλ αφαιρέθηκε από την προβολή. Ο καθαρισμός ολοκληρώνεται στο παρασκήνιο.</div>{% endif %}
 <div class="page-title">
   <div><h1>Προφίλ</h1></div>
   <div>
@@ -47,7 +48,7 @@
           <button class="secondary" type="submit">{{ 'Απενεργοποίηση' if p.is_active else 'Ενεργοποίηση' }}</button>
         </form>
         {% if profiles|length > 1 %}
-        <form method="post" action="/profiles/{{ p.id }}/delete" style="display:inline" onsubmit="return confirm('Να διαγραφεί οριστικά αυτό το προφίλ; Οι αποθηκευμένες αξιολογήσεις/status αυτού του προφίλ θα διαγραφούν, αλλά οι διαγωνισμοί θα παραμείνουν στη βάση.');">
+        <form method="post" action="/profiles/{{ p.id }}/delete" style="display:inline" onsubmit="return confirm('Να διαγραφεί αυτό το προφίλ και οι προσωπικές καταστάσεις του; Τα κοινά δεδομένα άλλων προφίλ διατηρούνται.');">
           <button class="secondary danger" type="submit">Διαγραφή</button>
         </form>
         {% endif %}

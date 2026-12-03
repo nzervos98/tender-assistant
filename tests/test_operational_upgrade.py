@@ -193,7 +193,7 @@ def test_market_feature_is_not_exposed_or_schedulable():
     assert set(OPERATION_TYPES) == {'notice', 'request'}
     assert 'market' not in KIMDIS_VIEWS
     assert set(KIMDIS_VIEWS) == {'opportunities'}
-    assert job_queue.JOB_TYPES == {'ingest', 'signal_reconciliation', 'rescore', 'pdf_analysis', 'cleanup'}
+    assert job_queue.JOB_TYPES == {'ingest', 'signal_reconciliation', 'rescore', 'pdf_analysis', 'cleanup', 'profile_delete'}
 
 
 def test_user_requested_jobs_precede_scheduled_work_and_reconciliation(monkeypatch, tmp_path):
@@ -203,6 +203,8 @@ def test_user_requested_jobs_precede_scheduled_work_and_reconciliation(monkeypat
     monkeypatch.setattr(job_queue, 'SessionLocal', factory)
 
     with factory() as db:
+        db.add(ClientProfile(id=4, slug='priority', name='Priority'))
+        db.flush()
         reconciliation, _ = enqueue_job(
             db, job_type='signal_reconciliation', payload={'scheduled': True},
             available_at=now_utc() - timedelta(minutes=5),
@@ -433,6 +435,10 @@ def test_execute_job_continues_incomplete_ingest_without_rescore(monkeypatch):
 
 def test_execute_recent_profile_ingest_starts_backfill_without_rescore(monkeypatch):
     captured = {}
+    db = _session()
+    db.add(ClientProfile(id=3, slug='recent', name='Recent'))
+    db.commit()
+    monkeypatch.setattr(job_queue, 'SessionLocal', sessionmaker(bind=db.get_bind()))
 
     def fake_run_ingest(**kwargs):
         captured.update(kwargs)

@@ -184,3 +184,41 @@ def test_rescore_additions_belong_to_ingest_group_and_refresh_summary():
     assert event.payload['per_profile'][str(profile.id)]['new_tenders'] == 1
     upsert_score(db, tender.id, profile.id, {'score': 100}, ingest_run_id='chain')
     assert score.is_new_in_latest_ingest
+
+
+def test_run_ingest_completes_and_logs_cumulative_counters(monkeypatch):
+    from contextlib import contextmanager
+    from app.jobs import ingest
+    from app.models import SystemEvent
+
+    db = _session()
+    profile = ClientProfile(slug='full-flow', name='Full flow', cpv_codes=['33790000-4'])
+    db.add(profile)
+    db.commit()
+
+    @contextmanager
+    def scope():
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+
+    def fetch(db, profiles, days, run_id, **kwargs):
+        return [upsert_tender(db, _data('FLOW-NOTICE'), ingest_run_id=run_id)], {}
+
+    monkeypatch.setattr(ingest, 'init_db', lambda: None)
+    monkeypatch.setattr(ingest, 'session_scope', scope)
+    monkeypatch.setattr(ingest, 'ingest_khmdhs', fetch)
+    for phase in ('recent', 'backfill'):
+        result = ingest.run_ingest(
+            days_back=3 if phase == 'recent' else 30, send_email=False,
+            profile_id=profile.id, recent_notices_only=True,
+            initial_profile_backfill=phase == 'backfill', ingest_group_id='full-chain',
+        )
+        assert result['matches'] == 1
+        assert result['new_tenders'] == 1
+    events = db.query(SystemEvent).filter_by(event_type='ingest').all()
+    assert len(events) == 2
+    assert all(event.payload['matches'] == 1 for event in events)

@@ -10,6 +10,8 @@ from sqlalchemy.orm import sessionmaker
 from app.db import Base
 from app.main import admin_overview_summary
 from app.models import AppUser, ClientProfile, Tender, TenderScore
+from starlette.requests import Request
+from app.main import admin_page, admin_users_page, maintenance_page
 
 
 def _session():
@@ -58,6 +60,10 @@ def test_admin_template_exposes_cockpit_actions():
     assert '/maintenance' in template
     assert '/ingest/run' in template
     assert '/rescore/run' in template
+    assert 'Ουρές εργασιών' in template
+    assert 'overview.saved_count' not in template
+    assert 'overview.high_priority_count' not in template
+    assert 'Χρήστες & προφίλ' not in template
 
 
 def test_admin_overview_separates_notices_from_early_signals():
@@ -84,3 +90,20 @@ def test_admin_overview_separates_notices_from_early_signals():
     assert overview['latest_new'] == 1
     assert overview['saved_count'] == 0
     assert overview['signal_saved_count'] == 1
+
+
+def test_simplified_admin_pages_render_with_pending_profile():
+    db = _session()
+    admin = AppUser(username='admin-render', password_hash='x', role='admin')
+    user = AppUser(username='user-render', password_hash='x', role='user')
+    db.add_all([admin, user])
+    db.flush()
+    db.add(ClientProfile(slug='pending-render', name='Pending', owner=user, deletion_pending=True, is_active=False))
+    db.commit()
+    request = Request({'type': 'http', 'method': 'GET', 'path': '/admin', 'query_string': b'', 'headers': []})
+    request.state.current_user = admin
+    for route in (admin_page, admin_users_page, maintenance_page):
+        response = route(request=request, db=db)
+        assert response.status_code == 200
+    assert admin_overview_summary(db)['profiles'] == 0
+    assert admin_overview_summary(db)['pending_deletions'] == 1

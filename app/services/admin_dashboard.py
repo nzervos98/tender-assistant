@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from sqlalchemy import func, text
+from datetime import timedelta
 from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
@@ -69,7 +70,7 @@ def database_usage_summary(db: Session) -> dict[str, object]:
 
     return {
         'db_size': db_size,
-        'profiles': db.query(ClientProfile).count(),
+        'profiles': db.query(ClientProfile).filter(ClientProfile.deletion_pending.is_(False)).count(),
         'active_profiles': db.query(ClientProfile).filter(ClientProfile.is_active.is_(True)).count(),
         'tenders': notice_query.count(),
         'signals': signal_query.count(),
@@ -90,6 +91,7 @@ def database_usage_summary(db: Session) -> dict[str, object]:
         'ingest_days_back': settings.ingest_days_back,
         'khmdhs_max_pages': settings.khmdhs_max_pages,
         'khmdhs_requests_per_minute': settings.khmdhs_requests_per_minute,
+        'khmdhs_maintenance_requests_per_minute': settings.khmdhs_maintenance_requests_per_minute,
         'khmdhs_query_cache_hours': settings.khmdhs_query_cache_hours,
         'khmdhs_sync_overlap_days': settings.khmdhs_sync_overlap_days,
         'khmdhs_continuation_delay_seconds': settings.khmdhs_continuation_delay_seconds,
@@ -105,6 +107,7 @@ def admin_overview_summary(db: Session) -> dict[str, object]:
     profiles = (
         db.query(ClientProfile)
         .options(joinedload(ClientProfile.owner))
+        .filter(ClientProfile.deletion_pending.is_(False))
         .order_by(ClientProfile.is_active.desc(), ClientProfile.name.asc())
         .all()
     )
@@ -115,7 +118,7 @@ def admin_overview_summary(db: Session) -> dict[str, object]:
                 ClientProfile.owner_user_id,
                 func.count(ClientProfile.id),
             )
-            .filter(ClientProfile.owner_user_id.isnot(None))
+            .filter(ClientProfile.owner_user_id.isnot(None), ClientProfile.deletion_pending.is_(False))
             .group_by(ClientProfile.owner_user_id)
             .all()
         )
@@ -164,12 +167,20 @@ def admin_overview_summary(db: Session) -> dict[str, object]:
         .filter(SystemEvent.event_type.in_([
             'kimdis_rate_limit', 'profile_warning', 'ingest_error', 'ingest_warning', 'background_job_failed',
         ]))
+        .filter(SystemEvent.created_at >= now_utc() - timedelta(days=7))
         .order_by(SystemEvent.created_at.desc(), SystemEvent.id.desc())
         .limit(8)
         .all()
     )
+    queue_counts = {'interactive': {}, 'maintenance': {}}
+    for queue, state, count in db.query(BackgroundJob.queue_name, BackgroundJob.status, func.count(BackgroundJob.id)).filter(
+        BackgroundJob.status.in_(('queued', 'running')),
+    ).group_by(BackgroundJob.queue_name, BackgroundJob.status).all():
+        queue_counts.setdefault(queue, {})[state] = count
     return {
         **stats,
+        'queue_counts': queue_counts,
+        'pending_deletions': db.query(ClientProfile).filter(ClientProfile.deletion_pending.is_(True)).count(),
         'users': users,
         'users_total': len(users),
         'active_users': sum(1 for user in users if user.is_active),

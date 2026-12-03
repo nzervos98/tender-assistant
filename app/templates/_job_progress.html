@@ -2,13 +2,13 @@
   class="job-progress {{ 'is-duplicate' if job_created != '1' else '' }}"
   data-job-stream="/api/jobs/{{ job_id }}/events"
   data-job-id="{{ job_id }}"
-  data-job-label="{{ job_label }}"
+  data-job-label="{{ job_label }}{% if selected_profile is defined and selected_profile %} · {{ selected_profile.name }}{% endif %}"
   data-complete-url="{{ job_complete_url }}"
   role="status"
   aria-live="polite"
 >
   <div class="job-progress-copy">
-    <strong>{{ job_label }}</strong>
+    <strong>{{ job_label }}{% if selected_profile is defined and selected_profile %} · {{ selected_profile.name }}{% endif %}</strong>
     <span data-job-status>{{ 'Αναμονή διαθέσιμου worker…' if job_created == '1' else 'Η ίδια εργασία είναι ήδη σε εξέλιξη…' }}</span>
   </div>
   <div class="job-progress-track" aria-hidden="true"><span></span></div>

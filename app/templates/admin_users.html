@@ -4,6 +4,7 @@
   <div>
     <h1>Χρήστες</h1>
   </div>
+  <a class="button light" href="/admin">Διαχείριση</a>
 </div>
 
 {% if error == 'weak_password' %}
@@ -16,9 +17,9 @@
 <div class="notice">Ο καθαρισμός ολοκληρώθηκε: αφαιρέθηκαν {{ cleanup_scores or 0 }} αξιολογήσεις και {{ cleanup_tenders or 0 }} πράξεις που είχαν μείνει χωρίς καμία συσχέτιση.</div>
 {% endif %}
 
-<div class="grid">
-  <div class="card">
-    <h2>Νέος χρήστης</h2>
+<div>
+  <details class="card" {% if error %}open{% endif %}>
+    <summary>Νέος χρήστης</summary>
     <form method="post" action="/admin/users" class="stacked-form">
       <label class="field">Όνομα χρήστη
         <input name="username" required>
@@ -40,7 +41,7 @@
       </label>
       <button type="submit">Δημιουργία</button>
     </form>
-  </div>
+  </details>
 
   <div class="card">
     <h2>Υπάρχοντες χρήστες</h2>
@@ -54,7 +55,7 @@
             <td>{{ user.full_name or '-' }}</td>
             <td>{{ user.email or '-' }}</td>
             <td><span class="badge">{{ user.role }}</span></td>
-            <td>{{ user.profiles|length }}</td>
+            <td>{{ user_profile_counts.get(user.id, 0) }}</td>
             <td>{{ 'Ενεργός' if user.is_active else 'Ανενεργός' }}</td>
           </tr>
           {% endfor %}
@@ -64,8 +65,8 @@
   </div>
 </div>
 
-<div class="card">
-  <h2>Καθαρισμός δεδομένων</h2>
+<details class="card">
+  <summary>Καθαρισμός δεδομένων</summary>
   <p class="muted">Αφαιρούνται αξιολογήσεις, καταστάσεις και σημειώσεις. Οι λογαριασμοί και οι ρυθμίσεις προφίλ διατηρούνται.</p>
   <div class="grid">
     <form method="post" action="/admin/cleanup/preview" class="inline-form">
@@ -87,6 +88,6 @@
       <button class="secondary" type="submit" {% if not users %}disabled{% endif %}>Προεπισκόπηση</button>
     </form>
   </div>
-  <p class="hint">Μεμονωμένα καθαρίζονται μόνο προφίλ απλών χρηστών. Τα admin προφίλ καθαρίζονται μαζί με τον χρήστη· προφίλ χωρίς ιδιοκτήτη εξαιρούνται. Διατηρούνται πράξεις με άλλη βαθμολογία ή σύνδεση. Τα ενεργά jobs πρέπει πρώτα να ολοκληρωθούν.</p>
-</div>
+  <p class="hint">Ο καθαρισμός μπλοκάρεται όσο υπάρχουν σχετικές εργασίες ή διαγραφή προφίλ σε εξέλιξη.</p>
+</details>
 {% endblock %}

@@ -1,195 +1,79 @@
 {% extends "base.html" %}
 {% block content %}
 <div class="page-title">
-  <div>
-    <h1>Διαχείριση</h1>
-    <p class="muted">Χρήστες, διαγωνισμοί και πρώιμα σήματα.</p>
-  </div>
+  <h1>Διαχείριση</h1>
   <div class="actions-row">
-    <a class="button light" href="/?profile_id=0">Όλοι οι διαγωνισμοί</a>
-    <a class="button light" href="/admin/users">Χρήστες</a>
+    <a class="button" href="/admin/users">Χρήστες</a>
+    <a class="button light" href="/jobs">Εργασίες</a>
+    <a class="button light" href="/activity">Ιστορικό</a>
     <a class="button light" href="/maintenance">Συντήρηση</a>
   </div>
 </div>
-
-{% if ingest_done %}
-<div class="notice">Η εισαγωγή ολοκληρώθηκε για {{ ingest_done }} ημέρες.</div>
-{% endif %}
-{% if rescore_done %}
-<div class="notice">Η επαναβαθμολόγηση ολοκληρώθηκε: {{ rescore_done }} αξιολογήσεις.</div>
-{% endif %}
-{% if ingest_warning %}
-<div class="warning">{{ ingest_warning }}</div>
-{% endif %}
+{% if ingest_warning %}<div class="warning">{{ ingest_warning }}</div>{% endif %}
 {% if job_id %}
-<div class="{{ 'notice' if job_created == '1' else 'warning' }}">
-  {{ 'Η εργασία μπήκε στην ουρά.' if job_created == '1' else 'Υπάρχει ήδη ίδια ενεργή εργασία.' }}
-  <a href="/jobs">Παρακολούθηση</a> · <code>{{ job_id }}</code>
-</div>
+  {% set job_label = 'Ενημέρωση δεδομένων' %}
+  {% set job_complete_url = '/admin' %}
+  {% include '_job_progress.html' %}
 {% endif %}
 <div class="stats-grid">
-  <div><strong>{{ overview.users_total }}</strong><span>χρήστες / {{ overview.active_users }} ενεργοί</span></div>
-  <div><strong>{{ overview.admin_users }}</strong><span>διαχειριστές</span></div>
-  <div><strong>{{ overview.active_profiles }}/{{ overview.profiles }}</strong><span>ενεργά προφίλ</span></div>
-  <div><strong>{{ overview.tenders }}</strong><span>διαγωνισμοί</span></div>
-  <div><strong>{{ overview.signals }}</strong><span>πρώιμα σήματα</span></div>
-  <div><strong>{{ overview.scores }}</strong><span>βαθμολογήσεις</span></div>
-  <div><strong>{{ overview.latest_new }}</strong><span>νέα για τα προφίλ</span></div>
-  <div><strong>{{ overview.high_priority_count }}</strong><span>ενεργά υψηλής προτεραιότητας</span></div>
-  <div><strong>{{ overview.saved_count }}</strong><span>αποθηκευμένα</span></div>
+  <div><strong>{{ overview.users_total }}</strong><span>Χρήστες · {{ overview.active_users }} ενεργοί</span></div>
+  <div><strong>{{ overview.active_profiles }}</strong><span>Ενεργά προφίλ / {{ overview.profiles }} συνολικά</span></div>
+  <div><strong>{{ overview.tenders }}</strong><span>Διαγωνισμοί</span></div>
+  <div><strong>{{ overview.signals }}</strong><span>Πρώιμα σήματα</span></div>
 </div>
-
 <div class="grid">
-  <div class="card">
-    <div class="card-head-row">
-      <div>
-        <h2>Εργασίες δεδομένων</h2>
-      </div>
-      <span class="count-pill">{{ overview.schedule }}</span>
-    </div>
-    <div class="actions-row" style="margin-top:12px">
-      <form method="post" action="/ingest/run" class="inline-form">
-        <input type="hidden" name="profile_id" value="0">
-        <input type="hidden" name="return_to" value="/admin">
-        <label class="field">Ημέρες
-          <input class="small-input" type="number" name="days" value="{{ overview.ingest_days_back }}" min="1" max="60">
-        </label>
-        <button type="submit">Εκτέλεση εισαγωγής</button>
-      </form>
-      <form method="post" action="/rescore/run" class="inline-form">
-        <input type="hidden" name="profile_id" value="0">
-        <input type="hidden" name="return_to" value="/admin">
-        <button class="secondary" type="submit">Επαναβαθμολόγηση όλων</button>
-      </form>
-    </div>
-    <div class="compact-list" style="margin-top:14px">
-      <div>Μέγεθος βάσης: <strong>{{ overview.db_size }}</strong></div>
-      <div>Ενεργά ή άγνωστης προθεσμίας: <strong>{{ overview.active_or_unknown }}</strong></div>
-      <div>Ληγμένα / ιστορικό: <strong>{{ overview.expired }}</strong></div>
-      <div>Αναλυμένα PDF: <strong>{{ overview.pdf_text_count }}</strong></div>
-      <div>Αποθηκευμένα πρώιμα σήματα: <strong>{{ overview.signal_saved_count }}</strong></div>
-      <div>Εργασίες σε αναμονή / εκτέλεση / αποτυχημένες:
-        <strong>{{ overview.job_status_counts.get('queued', 0) }} / {{ overview.job_status_counts.get('running', 0) }} / {{ overview.job_status_counts.get('failed', 0) }}</strong>
-      </div>
-    </div>
-    <div class="actions-row" style="margin-top:12px">
-      <a class="button light" href="/kimdis">Αναζήτηση ΚΗΜΔΗΣ</a>
-      <a class="button light" href="/reports?profile_id=0">Αναφορές</a>
-      <a class="button light" href="/activity">Ιστορικό</a>
-      <a class="button light" href="/jobs">Εργασίες</a>
-    </div>
-  </div>
-
-  <div class="card">
+  <section class="card">
+    <div class="card-head-row"><h2>Ουρές εργασιών</h2><a href="/jobs">Προβολή</a></div>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Ουρά</th><th>Σε αναμονή</th><th>Εκτελούνται</th></tr></thead>
+      <tbody>{% for key, label in [('interactive', 'Ενέργειες χρηστών'), ('maintenance', 'Συντήρηση')] %}
+        {% set counts = overview.queue_counts.get(key, {}) %}
+        <tr><td>{{ label }}</td><td>{{ counts.get('queued', 0) }}</td><td>{{ counts.get('running', 0) }}</td></tr>
+      {% endfor %}</tbody>
+    </table></div>
+    {% if overview.pending_deletions %}<p class="muted">{{ overview.pending_deletions }} προφίλ υπό διαγραφή.</p>{% endif %}
+  </section>
+  <section class="card">
     <h2>Τελευταία εισαγωγή</h2>
     {% if overview.latest_ingest %}
-      <p><strong>{{ overview.latest_ingest.created_at|local_dt }}</strong></p>
-      <p class="muted">{{ overview.latest_ingest.message }}</p>
+      <p><strong>{{ overview.latest_ingest.created_at|local_dt }}</strong><br>
+      <span class="muted">{{ (overview.latest_ingest_payload.profile_names or [])|join(', ') or 'Όλα τα ενεργά προφίλ' }}</span></p>
       <div class="compact-list">
-        <div>Ελέγχθηκαν/ενημερώθηκαν: <strong>{{ overview.latest_ingest_payload.tenders or 0 }}</strong></div>
-        <div>Νέες εγγραφές: <strong>{{ overview.latest_ingest_payload.new_tenders or 0 }}</strong></div>
+        <div>Διαγωνισμοί: <strong>{{ overview.latest_ingest_payload.tenders or 0 }}</strong></div>
         <div>Πρώιμα σήματα: <strong>{{ overview.latest_ingest_payload.signals or 0 }}</strong></div>
-        <div>Βαθμολογήσεις (διαγωνισμοί και σήματα): <strong>{{ overview.latest_ingest_payload.scores or 0 }}</strong></div>
-        <div>Σχετικά αποτελέσματα: <strong>{{ overview.latest_ingest_payload.matches or 0 }}</strong></div>
-        {% if overview.latest_ingest_payload.khmdhs %}
-        <div>Σελίδες ΚΗΜΔΗΣ: <strong>{{ overview.latest_ingest_payload.khmdhs.pages_fetched or 0 }}</strong></div>
-        <div>CPV που ελέγχθηκαν: <strong>{{ overview.latest_ingest_payload.khmdhs.cpv_count or 0 }}</strong></div>
-        {% endif %}
+        <div>Νέοι ενεργοί για τα προφίλ: <strong>{{ overview.latest_ingest_payload.new_tenders or 0 }}</strong></div>
       </div>
-    {% else %}
-      <p class="muted">Δεν έχει καταγραφεί εισαγωγή.</p>
-    {% endif %}
-  </div>
+    {% else %}<p class="muted">Δεν έχει καταγραφεί εισαγωγή.</p>{% endif %}
+  </section>
 </div>
-
-<div class="two-col">
-  <div class="card">
-    <div class="card-head-row">
-      <div>
-        <h2>Χρήστες & προφίλ</h2>
-      </div>
-      <a class="small-link" href="/admin/users">Διαχείριση χρηστών</a>
-    </div>
-    <div class="table-wrap">
-      <table>
-        <thead><tr><th>Χρήστης</th><th>Ρόλος</th><th>Προφίλ</th><th>Κατάσταση</th></tr></thead>
-        <tbody>
-          {% for row in overview.user_rows %}
-          <tr>
-            <td>{{ row.user.full_name or row.user.username }}<br><span class="muted">{{ row.user.username }}</span></td>
-            <td><span class="badge">{{ row.user.role }}</span></td>
-            <td>{{ row.active_profiles }}/{{ row.profiles }} ενεργά</td>
-            <td>{{ 'Ενεργός' if row.user.is_active else 'Ανενεργός' }}</td>
-          </tr>
-          {% else %}
-          <tr><td colspan="4">Δεν υπάρχουν χρήστες.</td></tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
+{% if overview.profiles_without_owner or overview.active_profiles_without_cpv %}
+<section class="card">
+  <h2>Έλεγχος προφίλ</h2>
+  {% for profile in overview.profiles_without_owner %}<p>{{ profile.name }} · χωρίς ιδιοκτήτη</p>{% endfor %}
+  {% for profile in overview.active_profiles_without_cpv %}<p>{{ profile.name }} · χωρίς CPV</p>{% endfor %}
+  <a href="/profiles">Προφίλ</a>
+</section>
+{% endif %}
+<section class="card">
+  <div class="card-head-row"><h2>Πρόσφατες προειδοποιήσεις</h2><a href="/activity">Ιστορικό</a></div>
+  {% for event in overview.warning_events[:5] %}
+    <p><strong>{{ event.created_at|local_dt }}</strong> · {{ event.title }}<br><span class="muted">{{ event.message }}</span></p>
+  {% else %}<p class="muted">Δεν υπάρχουν πρόσφατες προειδοποιήσεις.</p>{% endfor %}
+</section>
+<details class="card">
+  <summary>Χειροκίνητες εργασίες</summary>
+  <p class="muted">Η ημερήσια εισαγωγή εκτελείται στις {{ overview.schedule }}.</p>
+  <div class="actions-row">
+    <form method="post" action="/ingest/run" class="inline-form">
+      <input type="hidden" name="profile_id" value="0"><input type="hidden" name="return_to" value="/admin">
+      <label class="field">Ημέρες<input class="small-input" type="number" name="days" value="{{ overview.ingest_days_back }}" min="1" max="180"></label>
+      <button type="submit">Εισαγωγή για όλα τα προφίλ</button>
+    </form>
+    <form method="post" action="/rescore/run" class="inline-form">
+      <input type="hidden" name="profile_id" value="0"><input type="hidden" name="return_to" value="/admin">
+      <button class="secondary" type="submit">Επαναβαθμολόγηση όλων</button>
+    </form>
+    <a class="button light" href="/?profile_id=0">Όλοι οι διαγωνισμοί</a>
   </div>
-
-  <div>
-    <div class="card">
-      <h2>Χρειάζονται έλεγχο</h2>
-      <div class="compact-list">
-        <div>Προφίλ χωρίς ιδιοκτήτη: <strong>{{ overview.profiles_without_owner|length }}</strong></div>
-        <div>Ενεργά προφίλ χωρίς CPV: <strong>{{ overview.active_profiles_without_cpv|length }}</strong></div>
-        <div>Ανενεργά προφίλ: <strong>{{ overview.inactive_profiles|length }}</strong></div>
-        <div>Σε έλεγχο: <strong>{{ overview.reviewing_count }}</strong></div>
-      </div>
-      {% if overview.profiles_without_owner or overview.active_profiles_without_cpv or overview.inactive_profiles %}
-      <details>
-        <summary>Προβολή ελέγχων</summary>
-        <div class="compact-list">
-          {% for profile in overview.profiles_without_owner[:8] %}
-          <div>Χωρίς ιδιοκτήτη: <strong>{{ profile.name }}</strong></div>
-          {% endfor %}
-          {% for profile in overview.active_profiles_without_cpv[:8] %}
-          <div>Χωρίς CPV: <strong>{{ profile.name }}</strong>{% if profile.owner %} <span class="muted">{{ profile.owner.username }}</span>{% endif %}</div>
-          {% endfor %}
-          {% for profile in overview.inactive_profiles[:8] %}
-          <div>Ανενεργό: <strong>{{ profile.name }}</strong>{% if profile.owner %} <span class="muted">{{ profile.owner.username }}</span>{% endif %}</div>
-          {% endfor %}
-        </div>
-      </details>
-      {% endif %}
-    </div>
-
-    <div class="card">
-      <h2>Πηγές</h2>
-      <div class="compact-list">
-        {% for row in overview.source_counts %}
-        <div>{{ row.source }}: <strong>{{ row.count }}</strong></div>
-        {% else %}
-        <div>Δεν υπάρχουν εγγραφές.</div>
-        {% endfor %}
-      </div>
-    </div>
-  </div>
-</div>
-
-<div class="grid">
-  <div class="card">
-    <h2>Πρόσφατη δραστηριότητα</h2>
-    <div class="compact-list">
-      {% for event in overview.recent_events %}
-      <div><strong>{{ event.created_at|local_dt }}</strong> · {{ event.title }}<br><span class="muted">{{ event.event_type }}</span></div>
-      {% else %}
-      <div>Δεν υπάρχει δραστηριότητα.</div>
-      {% endfor %}
-    </div>
-  </div>
-
-  <div class="card">
-    <h2>Προειδοποιήσεις</h2>
-    <div class="compact-list">
-      {% for event in overview.warning_events %}
-      <div><strong>{{ event.created_at|local_dt }}</strong> · {{ event.title }}<br><span class="muted">{{ event.message }}</span></div>
-      {% else %}
-      <div>Δεν υπάρχουν προειδοποιήσεις.</div>
-      {% endfor %}
-    </div>
-  </div>
-</div>
+</details>
 {% endblock %}

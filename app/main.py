@@ -21,6 +21,7 @@ from fastapi.templating import Jinja2Templates
 from jinja2 import pass_context
 from sqlalchemy import Date, String, and_, case, cast, exists, func, not_, or_, text
 from sqlalchemy.orm import Session, aliased, joinedload
+from sqlalchemy.exc import OperationalError
 
 from app.config import get_settings
 from app.db import SessionLocal, get_db, init_db, schema_revision
@@ -101,7 +102,7 @@ DEADLINE_FILTERS = {
 
 DASHBOARD_PAGE_SIZE = 20
 DASHBOARD_MATCH_TYPES = {'all', 'exact_full', 'exact_partial', 'broad', 'none'}
-EXPECTED_SCHEMA_REVISION = '0009_worker_queues'
+EXPECTED_SCHEMA_REVISION = '0010_profile_deletion'
 
 
 def _session_secret() -> str:
@@ -243,7 +244,7 @@ def bootstrap_admin_user() -> None:
 
 
 def _visible_profiles_query(db: Session, user: AppUser):
-    query = db.query(ClientProfile)
+    query = db.query(ClientProfile).filter(ClientProfile.deletion_pending.is_(False))
     if not user.is_admin:
         query = query.filter(ClientProfile.owner_user_id == user.id)
     return query
@@ -271,6 +272,7 @@ def _default_dashboard_profile_id(user: AppUser, profiles: list[ClientProfile], 
 
 
 def _filter_scores_for_user(query, user: AppUser):
+    query = query.filter(TenderScore.profile.has(ClientProfile.deletion_pending.is_(False)))
     if user.is_admin:
         return query
     return query.join(ClientProfile, TenderScore.profile_id == ClientProfile.id).filter(ClientProfile.owner_user_id == user.id)
@@ -490,6 +492,7 @@ def admin_users_page(
     profiles = (
         db.query(ClientProfile)
         .options(joinedload(ClientProfile.owner))
+        .filter(ClientProfile.deletion_pending.is_(False))
         .order_by(ClientProfile.name.asc())
         .all()
     )
@@ -501,6 +504,7 @@ def admin_users_page(
             'request': request,
             'users': users,
             'cleanup_profiles': cleanup_profiles,
+            'user_profile_counts': {user.id: sum(profile.owner_user_id == user.id for profile in profiles) for user in users},
             'created': created,
             'error': error,
             'cleanup_done': cleanup_done,
@@ -2513,6 +2517,24 @@ def delete_tender(
     if tender is None:
         raise HTTPException(status_code=404, detail='Tender not found')
 
+    # Authorize before checking global activity; never disclose other users' data.
+    owned_profile_ids = [score.profile_id for score in tender.scores if score.profile is not None
+        and (current_user.is_admin or score.profile.owner_user_id == current_user.id)]
+    if not current_user.is_admin and not owned_profile_ids:
+        raise HTTPException(status_code=404, detail='Tender not found')
+    from app.services.mutation_guards import conflicting_jobs
+    from app.services.write_lock import try_tender_write_lock
+    busy = bool(conflicting_jobs(db, [score.profile_id for score in tender.scores], tender.id))
+    if busy or not try_tender_write_lock(db):
+        db.rollback()
+        safe_return = _safe_return_url(return_to)
+        return RedirectResponse(url=safe_return + ('&' if '?' in safe_return else '?') + 'delete_error=busy', status_code=303)
+    # Refresh the loaded relationships only after acquiring the write gate.
+    db.expire_all()
+    tender = db.query(Tender).options(joinedload(Tender.scores).joinedload(TenderScore.profile)).filter(Tender.id == tender_id).one_or_none()
+    if tender is None:
+        return RedirectResponse(url=_safe_return_url(return_to), status_code=303)
+
     reference = tender.reference_number or tender.source_reference
     title = tender.title or ''
     deleted_scope = 'tender'
@@ -2901,28 +2923,33 @@ def profile_delete(request: Request, profile_id: int, db: Session = DbDep) -> Re
     profile = _get_visible_profile(db, current_user, profile_id)
     if profile is None:
         raise HTTPException(status_code=404, detail='Profile not found')
-    total_profiles = _visible_profiles_query(db, current_user).count()
-    if total_profiles <= 1:
-        raise HTTPException(status_code=400, detail='Δεν μπορεί να διαγραφεί το τελευταίο προφίλ. Πρέπει να υπάρχει τουλάχιστον ένα προφίλ παρακολούθησης.')
     profile_name = profile.name
     profile_slug = profile.slug
-    candidate_tender_ids = [score.tender_id for score in profile.scores]
-    db.delete(profile)
-    db.flush()
-    orphan_tenders_removed = delete_unreferenced_tenders(db, candidate_tender_ids)
+    from app.services.profile_deletion import request_profile_deletion
+    try:
+        if db.get_bind().dialect.name == 'postgresql':
+            db.execute(text("SET LOCAL lock_timeout = '2s'"))
+        # Serialize requests from the same owner without the heavy writer lock.
+        db.query(AppUser).filter(AppUser.id == (profile.owner_user_id or current_user.id)).with_for_update().first()
+        if _visible_profiles_query(db, current_user).count() <= 1:
+            raise HTTPException(status_code=400, detail='Δεν μπορεί να διαγραφεί το τελευταίο προφίλ. Πρέπει να υπάρχει τουλάχιστον ένα προφίλ παρακολούθησης.')
+        deletion_job = request_profile_deletion(db, profile, current_user.id)
+    except OperationalError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail='Το προφίλ χρησιμοποιείται προσωρινά. Δοκιμάστε ξανά σε λίγο.') from exc
     log_event(
         db,
-        'profile_deleted',
-        'Διαγράφηκε προφίλ',
+        'profile_deletion_requested',
+        'Προγραμματίστηκε διαγραφή προφίλ',
         f'{profile_name} ({profile_slug})',
         {
             'profile_id': profile_id,
             'profile_slug': profile_slug,
-            'orphan_tenders_removed': orphan_tenders_removed,
+            'job_id': deletion_job.id,
         },
     )
     db.commit()
-    return RedirectResponse(url='/profiles', status_code=status.HTTP_303_SEE_OTHER)
+    return RedirectResponse(url='/profiles?deletion_requested=1', status_code=status.HTTP_303_SEE_OTHER)
 
 
 @app.get('/reports', response_class=HTMLResponse, dependencies=[AuthDep])

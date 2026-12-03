@@ -137,6 +137,7 @@ def ingest_khmdhs(
     *,
     incremental: bool = False,
     exclude_recent_days: int = 0,
+    defer_apply: bool = False,
 ) -> Tuple[List[Tender], dict]:
     profiles = list(profiles)
     info: dict = {'source': 'khmdhs_notice', 'warnings': []}
@@ -304,13 +305,12 @@ def ingest_khmdhs(
             message='Ένα αίτημα του ΚΗΜΔΗΣ καθυστέρησε ή διακόπηκε. Η πρόοδος αποθηκεύτηκε και η εισαγωγή θα συνεχιστεί αυτόματα από το ίδιο σημείο.',
             payload=info,
         )
-    tenders: List[Tender] = []
-    for raw in raw_notices:
-        normalized = client.normalize_notice(raw)
-        tenders.append(upsert_tender(db, normalized, ingest_run_id=ingest_run_id))
-    db.flush()
-    logger.info('Stored/updated %s KIMDIS notices', len(tenders))
-    return tenders, info
+    def apply():
+        tenders = [upsert_tender(db, client.normalize_notice(raw), ingest_run_id=ingest_run_id) for raw in raw_notices]
+        db.flush()
+        return tenders, info
+    apply.references = {('khmdhs_notice', str(raw.get('referenceNumber') or raw.get('id') or '')) for raw in raw_notices}
+    return apply if defer_apply else apply()
 
 
 def ingest_khmdhs_requests(
@@ -323,6 +323,8 @@ def ingest_khmdhs_requests(
     include_reconciliation: bool = True,
     reconciliation_only: bool = False,
     reconciliation_batch_offset: int = 0,
+    defer_apply: bool = False,
+    preserve_markers: bool = False,
 ) -> Tuple[List[Tender], List[Tender], dict]:
     """Import profile-relevant REQ acts and resolve REQ -> PROC transitions."""
     profiles = list(profiles)
@@ -424,9 +426,7 @@ def ingest_khmdhs_requests(
                     applied = checkpoint.applied_record_count if checkpoint.applied_fingerprint == checkpoint.query_fingerprint else 0
                     all_count = len(rows)
                     rows = rows[applied:]
-                    application_progress.append((checkpoint, checkpoint.applied_fingerprint, checkpoint.applied_record_count))
-                    checkpoint.applied_fingerprint = checkpoint.query_fingerprint
-                    checkpoint.applied_record_count = all_count
+                    application_progress.append((stream, checkpoint.query_fingerprint, all_count))
             for row in rows:
                 reference = str(row.get('referenceNumber') or row.get('id') or '').strip()
                 if reference:
@@ -456,11 +456,11 @@ def ingest_khmdhs_requests(
             .one_or_none()
         ) if reference else None
         previous_stage = existing.signal_stage if existing is not None else None
-        signal = upsert_tender(db, client.normalize_record('request', raw), ingest_run_id=ingest_run_id)
+        signal = Tender(**client.normalize_record('request', raw))
         signal.signal_stage = strongest_signal_stage(previous_stage, signal.signal_stage)
-        sync_signal_notice_links(db, signal)
+        if linked_notice_references(signal.raw):
+            signal.signal_stage = 'converted'
         signals.append(signal)
-    db.flush()
 
     # Most linked notices will already have arrived through the regular notice
     # stream. Exact ADAM retrieval closes the gap without widening the search.
@@ -491,11 +491,11 @@ def ingest_khmdhs_requests(
         )
         if raw_notice is not None:
             fetched_notices.append(
-                upsert_tender(db, client.normalize_notice(raw_notice), ingest_run_id=ingest_run_id)
+                Tender(**client.normalize_notice(raw_notice))
             )
         elif client.last_rate_limited or client.last_transient_error:
             exact_lookup_failures += 1
-    resolved_links = resolve_pending_notice_links(db, fetched_notices)
+    resolved_links = 0
 
     incomplete_queries = sum(
         1 for metric in query_metrics
@@ -503,9 +503,6 @@ def ingest_khmdhs_requests(
     )
     if exact_lookup_failures:
         info['warnings'].append('linked_notice_lookup_deferred')
-        for checkpoint, fingerprint, count in application_progress:
-            checkpoint.applied_fingerprint = fingerprint
-            checkpoint.applied_record_count = count
     if any(metric['rate_limited'] for metric in query_metrics):
         info['warnings'].append('kimdis_rate_limit')
     if any(metric['transient_error'] for metric in query_metrics):
@@ -546,7 +543,32 @@ def ingest_khmdhs_requests(
         info['continuation_required'] = bool(current_incomplete or more_due)
     elif reconciliation_only:
         info['next_reconciliation_batch_offset'] = reconciliation_batch_offset
-    return signals, fetched_notices, info
+    def apply():
+        saved_signals = []
+        for preview in signals:
+            existing = db.query(Tender).filter(Tender.source == preview.source, Tender.source_reference == preview.source_reference).one_or_none()
+            previous = existing.signal_stage if existing else None
+            data = {key: value for key, value in vars(preview).items() if not key.startswith('_')}
+            signal = upsert_tender(db, data, ingest_run_id=None if preserve_markers else ingest_run_id)
+            signal.signal_stage = strongest_signal_stage(previous, preview.signal_stage)
+            sync_signal_notice_links(db, signal)
+            saved_signals.append(signal)
+        saved_notices = [upsert_tender(db, {key: value for key, value in vars(preview).items() if not key.startswith('_')},
+            ingest_run_id=None if preserve_markers else ingest_run_id) for preview in fetched_notices]
+        info['links_resolved'] = resolve_pending_notice_links(db, saved_notices)
+        for stage in ('initial', 'approved', 'converted', 'cancelled'):
+            info[stage + '_signals'] = sum(signal.signal_stage == stage for signal in saved_signals)
+        if not exact_lookup_failures:
+            for stream, fingerprint, count in application_progress:
+                checkpoint = db.get(ApiSyncCheckpoint, stream)
+                db.refresh(checkpoint)
+                if checkpoint.query_fingerprint != fingerprint:
+                    raise RuntimeError('Checkpoint window changed while applying records')
+                checkpoint.applied_fingerprint = fingerprint
+                checkpoint.applied_record_count = count
+        return saved_signals, saved_notices, info
+    apply.references = {(item.source, item.source_reference) for item in [*signals, *fetched_notices]}
+    return apply if defer_apply else apply()
 
 
 def _watched_refresh_due(tender: Tender, now: datetime, settings) -> bool:
@@ -602,6 +624,7 @@ def refresh_manually_watched_acts(
     *,
     profile_ids: list[int] | None = None,
     already_refreshed: set[tuple[str, str]] | None = None,
+    defer_apply: bool = False,
 ) -> tuple[list[Tender], dict]:
     """Refresh each unique manually saved ADAM once, independently of CPV searches.
 
@@ -624,16 +647,18 @@ def refresh_manually_watched_acts(
     if profile_ids is not None:
         query = query.filter(TenderScore.profile_id.in_(profile_ids))
     watched = query.distinct().order_by(Tender.watch_last_checked_at.asc().nullsfirst(), Tender.id.asc()).all()
+    watched_signal_keys = [(item.source, item.source_reference) for item in watched if item.source == 'khmdhs_request']
     excluded = already_refreshed or set()
     client = KhmdhsClient()
     updated: list[Tender] = []
     fetched_linked_notices: list[Tender] = []
     failures = 0
     checked = 0
+    checked_ids = []
     for tender in watched:
         key = (tender.source, tender.source_reference)
         if key in excluded:
-            tender.watch_last_checked_at = now
+            checked_ids.append(tender.id)
             continue
         if not _watched_refresh_due(tender, now, settings):
             continue
@@ -654,33 +679,26 @@ def refresh_manually_watched_acts(
             rows[0] if rows else None,
         )
         if raw is not None:
-            refreshed = upsert_tender(
-                db,
-                client.normalize_record(resource, raw),
-                ingest_run_id=ingest_run_id,
-            )
+            refreshed = Tender(**client.normalize_record(resource, raw))
             if resource == 'request':
                 refreshed.signal_stage = strongest_signal_stage(
                     tender.signal_stage, refreshed.signal_stage,
                 )
-                sync_signal_notice_links(db, refreshed)
             refreshed.watch_last_checked_at = now
             updated.append(refreshed)
         else:
-            tender.watch_last_checked_at = now
+            checked_ids.append(tender.id)
         checked += 1
         if client.last_rate_limited or client.last_transient_error:
             failures += 1
             break
 
-    db.flush()
     # A watched REQ is useful only if a newly announced PROC is fetched in the
     # same flow. Exact lookup avoids depending on any profile's current CPVs.
     pending_notice_refs = sorted({
-        link.related_reference
+        reference
         for item in updated if item.source == 'khmdhs_request'
-        for link in item.outgoing_links
-        if link.related_tender_id is None
+        for reference in linked_notice_references(item.raw)
     })
     for reference in pending_notice_refs:
         try:
@@ -698,11 +716,7 @@ def refresh_manually_watched_acts(
             rows[0] if rows else None,
         )
         if raw_notice is not None:
-            notice = upsert_tender(
-                db,
-                client.normalize_notice(raw_notice),
-                ingest_run_id=ingest_run_id,
-            )
+            notice = Tender(**client.normalize_notice(raw_notice))
             notice.watch_last_checked_at = now
             fetched_linked_notices.append(notice)
         elif client.last_rate_limited or client.last_transient_error:
@@ -710,26 +724,44 @@ def refresh_manually_watched_acts(
             break
 
     updated.extend(fetched_linked_notices)
-    resolved = resolve_pending_notice_links(db, [item for item in updated if item.source == 'khmdhs_notice'])
-    inherited = 0
-    watched_signals = [item for item in watched if item.source == 'khmdhs_request']
-    for signal in watched_signals:
-        for link in signal.outgoing_links:
-            if link.related_tender is not None:
-                inherited += _inherit_saved_signal_watchers(db, signal, link.related_tender)
-    db.flush()
     info = {
         'watched_unique': len(watched),
         'checked': checked,
         'updated': len(updated),
         'linked_notices_fetched': len(fetched_linked_notices),
-        'links_resolved': resolved,
-        'watches_inherited': inherited,
+        'links_resolved': 0,
+        'watches_inherited': 0,
         'failures': failures,
         'continuation_required': bool(failures),
         'warnings': ['watched_refresh_deferred'] if failures else [],
     }
-    return updated, info
+    def apply():
+        saved = []
+        for preview in updated:
+            data = {key: value for key, value in vars(preview).items() if not key.startswith('_')}
+            if preview.source == 'khmdhs_request':
+                existing = db.query(Tender).filter(Tender.source == preview.source, Tender.source_reference == preview.source_reference).one_or_none()
+                data['signal_stage'] = strongest_signal_stage(existing.signal_stage if existing else None, preview.signal_stage)
+            item = upsert_tender(db, data, ingest_run_id=ingest_run_id)
+            if item.source == 'khmdhs_request':
+                sync_signal_notice_links(db, item)
+            saved.append(item)
+        for tender_id in checked_ids:
+            item = db.get(Tender, tender_id)
+            if item is not None:
+                item.watch_last_checked_at = now
+        info['links_resolved'] = resolve_pending_notice_links(db, [item for item in saved if item.source == 'khmdhs_notice'])
+        for source, reference in watched_signal_keys:
+            signal = db.query(Tender).filter(Tender.source == source, Tender.source_reference == reference).one_or_none()
+            if signal is None:
+                continue
+            db.expire(signal, ['outgoing_links'])
+            for link in signal.outgoing_links:
+                if link.related_tender is not None:
+                    info['watches_inherited'] += _inherit_saved_signal_watchers(db, signal, link.related_tender)
+        db.flush()
+        return saved, info
+    return apply if defer_apply else apply()
 
 
 def run_ingest(
@@ -750,7 +782,7 @@ def run_ingest(
     with session_scope() as db:
         if profile_id:
             profile = db.query(ClientProfile).filter(ClientProfile.id == profile_id).one_or_none()
-            if profile is None:
+            if profile is None or profile.deletion_pending:
                 result = {
                     'tenders': 0,
                     'new_tenders': 0,
@@ -774,7 +806,6 @@ def run_ingest(
         else:
             profiles = db.query(ClientProfile).filter(ClientProfile.is_active.is_(True)).order_by(ClientProfile.name.asc()).all()
             profile_scope = 'all_active_profiles'
-        acquire_tender_write_lock(db)
         if profile_id is None:
             # Daily/global runs must not clear an initial chain's recent markers
             # while its backfill or final rescore is still queued/running.
@@ -794,51 +825,65 @@ def run_ingest(
         # The "new for profile" marker is profile-specific. Clear previous markers only for
         # the profile(s) covered by this run. Rescore can subsequently mark first-time profile
         # associations from the shared tender database. Dashboard/reports use TenderScore's marker.
-        begin_ingest_group(db, profile_ids, ingest_run_id)
         tenders = []
-        khmdhs_tenders, khmdhs_info = ingest_khmdhs(
+        notice_plan = ingest_khmdhs(
             db,
             profiles,
             days_back,
             ingest_run_id,
             incremental=incremental,
+            defer_apply=True,
             exclude_recent_days=(
                 min(max(0, int(initial_profile_quick_days)), max(0, days_back - 1))
                 if initial_profile_backfill else 0
             ),
         )
-        tenders.extend(khmdhs_tenders)
         if recent_notices_only:
-            signal_tenders, linked_notice_tenders = [], []
-            signal_info = {
+            request_plan = ([], [], {
                 'source': 'khmdhs_request',
                 'warnings': [],
                 'continuation_required': False,
                 'deferred_to_initial_backfill': True,
-            }
+            })
         else:
-            signal_tenders, linked_notice_tenders, signal_info = ingest_khmdhs_requests(
+            request_plan = ingest_khmdhs_requests(
                 db, profiles, days_back, ingest_run_id, incremental=incremental,
                 include_reconciliation=include_signal_reconciliation,
+                defer_apply=True,
             )
-        tenders.extend(signal_tenders)
-        known_ids = {tender.id for tender in tenders}
-        tenders.extend(tender for tender in linked_notice_tenders if tender.id not in known_ids)
-        already_refreshed = {(tender.source, tender.source_reference) for tender in tenders}
+        already_refreshed = getattr(notice_plan, 'references', set()) | getattr(request_plan, 'references', set())
         if recent_notices_only:
-            watched_tenders = []
-            watched_info = {
+            watch_plan = ([], {
                 'warnings': [],
                 'continuation_required': False,
                 'deferred_to_initial_backfill': True,
-            }
+            })
         else:
-            watched_tenders, watched_info = refresh_manually_watched_acts(
+            watch_plan = refresh_manually_watched_acts(
                 db,
                 ingest_run_id,
                 profile_ids=profile_ids if profile_id else None,
                 already_refreshed=already_refreshed,
+                defer_apply=True,
             )
+        # All KIMDIS calls have finished. Serialize only application/scoring.
+        acquire_tender_write_lock(db)
+        db.expire_all()
+        profiles = db.query(ClientProfile).filter(
+            ClientProfile.id.in_(profile_ids), ClientProfile.deletion_pending.is_(False),
+        ).all()
+        profile_ids = [profile.id for profile in profiles]
+        if not profiles:
+            return {'cancelled': True, 'reason': 'profile_deleted', 'continuation_required': False}
+        begin_ingest_group(db, profile_ids, ingest_run_id)
+        db.expire_all()
+        khmdhs_tenders, khmdhs_info = notice_plan() if callable(notice_plan) else notice_plan
+        signal_tenders, linked_notice_tenders, signal_info = request_plan() if callable(request_plan) else request_plan
+        watched_tenders, watched_info = watch_plan() if callable(watch_plan) else watch_plan
+        tenders.extend(khmdhs_tenders)
+        tenders.extend(signal_tenders)
+        known_ids = {tender.id for tender in tenders}
+        tenders.extend(tender for tender in linked_notice_tenders if tender.id not in known_ids)
         known_ids = {tender.id for tender in tenders}
         tenders.extend(tender for tender in watched_tenders if tender.id not in known_ids)
         created_scores: List[TenderScore] = []
@@ -909,7 +954,7 @@ def run_ingest(
                 f"{sum(1 for tender in tenders if tender.source == 'khmdhs_notice')} διαγωνισμοί και "
                 f"{len(signal_tenders)} πρώιμα σήματα. Δημιουργήθηκαν/ενημερώθηκαν "
                 f"{len(created_scores)} σχετικές αξιολογήσεις, από τις οποίες {latest_new_count} "
-                f"ήταν νέοι διαγωνισμοί και {len(current_matches)} πέρασαν το όριο match."
+                f"ήταν νέοι διαγωνισμοί και {result['matches']} πέρασαν το όριο match."
             ),
             payload={'days_back': days_back, 'ingest_run_id': ingest_run_id, **result},
         )
@@ -918,7 +963,7 @@ def run_ingest(
             sum(1 for tender in tenders if tender.source == 'khmdhs_notice'),
             len(signal_tenders),
             len(created_scores),
-            len(current_matches),
+            result['matches'],
         )
         return result
 
@@ -962,7 +1007,8 @@ def run_signal_reconciliation(reconciliation_batch_offset: int = 0) -> dict:
         if not profiles:
             return {'signals': 0, 'scores': 0, 'continuation_required': False, 'reason': 'no_active_profiles'}
         ingest_run_id = uuid4().hex
-        signals, linked_notices, info = ingest_khmdhs_requests(
+        profile_ids = [profile.id for profile in profiles]
+        plan = ingest_khmdhs_requests(
             db,
             profiles,
             settings.khmdhs_signal_reconciliation_days,
@@ -970,11 +1016,21 @@ def run_signal_reconciliation(reconciliation_batch_offset: int = 0) -> dict:
             incremental=True,
             reconciliation_only=True,
             reconciliation_batch_offset=reconciliation_batch_offset,
+            defer_apply=True,
+            preserve_markers=True,
         )
+        acquire_tender_write_lock(db)
+        db.expire_all()
+        profiles = db.query(ClientProfile).filter(
+            ClientProfile.id.in_(profile_ids), ClientProfile.deletion_pending.is_(False),
+        ).all()
+        if not profiles:
+            return {'signals': 0, 'scores_updated': 0, 'continuation_required': False, 'reason': 'profiles_deleted'}
+        signals, linked_notices, info = plan() if callable(plan) else plan
         scores_updated = 0
         for tender in [*signals, *linked_notices]:
             for profile in profiles:
-                if score_and_store(db, tender, profile, ingest_run_id=ingest_run_id) is not None:
+                if score_and_store(db, tender, profile, ingest_run_id=None) is not None:
                     scores_updated += 1
         return {
             'signals': len(signals),

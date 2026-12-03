@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from sqlalchemy import and_, exists, or_
+from sqlalchemy import exists
 from sqlalchemy.orm import Session
 
-from app.models import AppUser, BackgroundJob, ClientProfile, Tender, TenderLink, TenderScore
+from app.models import AppUser, ClientProfile, Tender, TenderLink, TenderScore
 from app.services.activity import log_event
 from app.services.tender_cleanup import delete_unreferenced_tenders
+from app.services.mutation_guards import conflicting_jobs
+from app.services.write_lock import try_tender_write_lock
 
 
 def admin_cleanup_plan(db: Session, scope: str, target_id: int) -> dict[str, object]:
@@ -56,20 +58,7 @@ def admin_cleanup_plan(db: Session, scope: str, target_id: int) -> dict[str, obj
             .all()
         ] if candidate_ids else []
         score_count = score_query.count()
-        active_jobs = (
-            db.query(BackgroundJob)
-            .filter(
-                BackgroundJob.status.in_(('queued', 'running')),
-                or_(
-                    BackgroundJob.profile_id.in_(profile_ids),
-                    and_(
-                        BackgroundJob.profile_id.is_(None),
-                        BackgroundJob.job_type.in_(('ingest', 'rescore')),
-                    ),
-                ),
-            )
-            .count()
-        )
+        active_jobs = len(conflicting_jobs(db, profile_ids))
     else:
         candidate_ids = []
         orphan_ids = []
@@ -90,11 +79,17 @@ def admin_cleanup_plan(db: Session, scope: str, target_id: int) -> dict[str, obj
         'orphan_tender_count': len(orphan_ids),
         'preserved_tender_count': len(candidate_ids) - len(orphan_ids),
         'active_job_count': active_jobs,
+        'pending_deletion': any(profile.deletion_pending for profile in profiles),
     }
 
 
 def execute_admin_cleanup(db: Session, scope: str, target_id: int) -> dict[str, object]:
+    if not try_tender_write_lock(db):
+        raise RuntimeError('Υπάρχει ενεργή ενημέρωση δεδομένων. Δοκιμάστε ξανά σε λίγο.')
+    db.expire_all()
     plan = admin_cleanup_plan(db, scope, target_id)
+    if plan['pending_deletion']:
+        raise RuntimeError('Υπάρχει προφίλ υπό διαγραφή. Ο καθαρισμός θα είναι διαθέσιμος όταν ολοκληρωθεί.')
     if plan['active_job_count']:
         raise RuntimeError('Υπάρχουν ενεργές εργασίες για το προφίλ/χρήστη. Περιμένετε να ολοκληρωθούν πριν τον καθαρισμό.')
 

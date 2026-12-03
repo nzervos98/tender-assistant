@@ -31,7 +31,7 @@ def rescore_existing_tenders(
     are batched; the caller still owns the single transaction.
     """
     acquire_tender_write_lock(db)
-    profile_query = db.query(ClientProfile)
+    profile_query = db.query(ClientProfile).filter(ClientProfile.deletion_pending.is_(False))
     if profile_id:
         profile_query = profile_query.filter(ClientProfile.id == profile_id)
     elif active_profiles_only:

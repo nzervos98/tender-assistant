@@ -234,7 +234,7 @@
     .job-progress.is-failed { border-color:#fecaca; background:#fef2f2; color:#991b1b; }
     .job-progress.is-failed .job-progress-track span { width:100%; background:#dc2626; animation:none; }
     .job-progress-detail { margin:0; font-size:12px; color:inherit; opacity:.82; }
-    #persistent-job-host { position:fixed; right:18px; bottom:18px; z-index:120; width:min(430px, calc(100vw - 28px)); }
+    #persistent-job-host { position:fixed; right:18px; bottom:18px; z-index:120; width:min(430px, calc(100vw - 28px)); display:grid; gap:8px; max-height:50vh; overflow-y:auto; padding:3px; }
     #persistent-job-host:empty { display:none; }
     #persistent-job-host .job-progress { margin:0; box-shadow:0 14px 36px rgba(15,23,42,.20); }
     @keyframes job-progress-slide { 0% { transform:translateX(-110%); } 100% { transform:translateX(285%); } }
@@ -484,7 +484,7 @@
       {% endif %}
     </nav>
   </header>
-  <main>{% block content %}{% endblock %}</main>
+  <main>{% if request.query_params.get('delete_error') == 'busy' %}<div class="warning" role="status">Η διαγραφή δεν έγινε επειδή υπάρχει ενεργή ενημέρωση δεδομένων. Δοκιμάστε ξανά όταν ολοκληρωθεί.</div>{% endif %}{% block content %}{% endblock %}</main>
   <div id="persistent-job-host" data-job-owner="{{ request.state.current_user.username if request.state.current_user is defined else '' }}" aria-live="polite"></div>
 
 <script>
@@ -598,16 +598,28 @@
     catch (_error) { return null; }
   }
 
+  function loadStoredJobs() {
+    const stored = loadStoredJob();
+    return (Array.isArray(stored) ? stored : stored ? [stored] : []).filter(record => record?.id && record?.streamUrl);
+  }
+
   function storeJob(record) {
     if (!storageKey || !record?.id) return;
-    try { window.localStorage.setItem(storageKey, JSON.stringify(record)); }
+    const records = loadStoredJobs();
+    const index = records.findIndex(item => item.id === record.id);
+    if (index >= 0) records[index] = { ...records[index], ...record };
+    else records.push(record);
+    try { window.localStorage.setItem(storageKey, JSON.stringify(records)); }
     catch (_error) { /* The live tracker still works when browser storage is disabled. */ }
   }
 
   function clearStoredJob(id) {
     if (!storageKey) return;
-    const stored = loadStoredJob();
-    if (!id || stored?.id === id) window.localStorage.removeItem(storageKey);
+    const remaining = loadStoredJobs().filter(item => item.id !== id);
+    try {
+      if (!id || !remaining.length) window.localStorage.removeItem(storageKey);
+      else window.localStorage.setItem(storageKey, JSON.stringify(remaining));
+    } catch (_error) { /* Tracking remains available in the current page. */ }
   }
 
   function recordFromBox(box) {
@@ -622,9 +634,9 @@
   const explicitBoxes = Array.from(document.querySelectorAll('[data-job-stream]'));
   explicitBoxes.forEach(function (box) { storeJob(recordFromBox(box)); });
 
-  if (!explicitBoxes.length && host) {
-    const stored = loadStoredJob();
-    if (stored?.id && stored?.streamUrl) {
+  if (host) {
+    const explicitIds = new Set(explicitBoxes.map(box => box.getAttribute('data-job-id')));
+    loadStoredJobs().filter(stored => !explicitIds.has(stored.id)).forEach(stored => {
       const box = document.createElement('div');
       box.className = 'job-progress is-floating';
       box.setAttribute('data-job-stream', stored.streamUrl);
@@ -638,7 +650,7 @@
         '<p class="job-progress-detail" data-job-detail></p>';
       box.querySelector('strong').textContent = stored.label || 'Εργασία παρασκηνίου';
       host.appendChild(box);
-    }
+    });
   }
 
   document.querySelectorAll('[data-job-stream]').forEach(function (box) {
@@ -646,7 +658,7 @@
     const detail = box.querySelector('[data-job-detail]');
     const restored = box.getAttribute('data-job-restored') === '1';
     let trackedId = box.getAttribute('data-job-id') || '';
-    let ingestResult = loadStoredJob()?.ingestResult || null;
+    let ingestResult = loadStoredJobs().find(item => item.id === trackedId)?.ingestResult || null;
     if (!window.EventSource) {
       detail.textContent = 'Η εργασία συνεχίζεται στο παρασκήνιο. Ανανεώστε αργότερα τη σελίδα.';
       return;
@@ -665,13 +677,27 @@
         catch (_error) { return; }
         statusText.textContent = labels[state.status] || 'Ενημέρωση κατάστασης…';
         if (state.status === 'completed') {
+          if (state.result?.cancelled) {
+            source.close();
+            clearStoredJob(trackedId);
+            box.classList.add('is-complete');
+            statusText.textContent = 'Η εργασία ακυρώθηκε.';
+            detail.textContent = state.result.reason === 'tender_deleted' ? 'Ο διαγωνισμός έχει αφαιρεθεί.' : 'Το προφίλ έχει αφαιρεθεί.';
+            window.setTimeout(() => box.remove(), 8000);
+            return;
+          }
           if (state.job_type === 'ingest') ingestResult = state.result || {};
           if (state.result?.ingest_summary) ingestResult = state.result.ingest_summary;
           const followupId = nextJobId(state);
           source.close();
           if (followupId) {
+            clearStoredJob(trackedId);
+            const existingBox = Array.from(document.querySelectorAll('[data-job-id]')).find(item => item !== box && item.getAttribute('data-job-id') === followupId);
+            if (existingBox) { box.remove(); return; }
             trackedId = followupId;
             const nextStream = '/api/jobs/' + encodeURIComponent(followupId) + '/events';
+            box.setAttribute('data-job-id', followupId);
+            box.setAttribute('data-job-stream', nextStream);
             storeJob({
               id: followupId,
               streamUrl: nextStream,

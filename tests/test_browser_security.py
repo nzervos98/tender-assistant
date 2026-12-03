@@ -2,6 +2,37 @@ from app.config import get_settings
 from app.main import _LOGIN_FAILURES, _login_is_rate_limited, _record_login_failure, csrf_token
 from app.services.auth import verify_csrf_token
 from pathlib import Path
+import shutil
+import subprocess
+import pytest
+
+
+def test_multiple_job_storage_preserves_unrelated_jobs_and_migrates_legacy():
+    node = shutil.which('node')
+    if not node:
+        pytest.skip('Node is needed for the browser-storage regression test')
+    template = Path('app/templates/base.html').read_text(encoding='utf-8')
+    functions = template[template.index('  function loadStoredJob()'):template.index('  function recordFromBox(box)')]
+    script = """
+const assert = require('node:assert/strict');
+const storageKey = 'userA';
+const values = new Map();
+const window = { localStorage: {
+ getItem: key => values.get(key) || null,
+ setItem: (key, value) => values.set(key, value),
+ removeItem: key => values.delete(key)
+}};
+""" + functions + """
+values.set(storageKey, JSON.stringify({id:'first',streamUrl:'/first'}));
+storeJob({id:'second',streamUrl:'/second'});
+assert.equal(loadStoredJobs().length, 2);
+clearStoredJob('first');
+storeJob({id:'continuation',streamUrl:'/continuation'});
+assert.deepEqual(loadStoredJobs().map(item => item.id), ['second','continuation']);
+clearStoredJob('continuation');
+assert.equal(loadStoredJobs()[0].id, 'second');
+"""
+    subprocess.run([node, '-e', script], check=True, capture_output=True, text=True)
 
 
 def test_dynamic_post_forms_keep_csrf_protection():

@@ -15,8 +15,8 @@
       {% for job in jobs %}
         <tr>
           <td>{{ job.created_at|local_dt }}<br><code>{{ job.id[:10] }}</code></td>
-          <td>{{ {'ingest': 'Εισαγωγή ΚΗΜΔΗΣ', 'signal_reconciliation': 'Επανέλεγχος πρώιμων σημάτων', 'rescore': 'Επαναβαθμολόγηση', 'pdf_analysis': 'Ανάλυση PDF', 'cleanup': 'Καθαρισμός ορφανών εγγραφών'}.get(job.job_type, job.job_type) }}</td>
-          <td>{{ job.profile_id or 'όλα' }}</td>
+          <td>{{ {'ingest': 'Εισαγωγή ΚΗΜΔΗΣ', 'signal_reconciliation': 'Επανέλεγχος πρώιμων σημάτων', 'rescore': 'Επαναβαθμολόγηση', 'pdf_analysis': 'Ανάλυση PDF', 'cleanup': 'Καθαρισμός ορφανών εγγραφών', 'profile_delete': 'Διαγραφή προφίλ'}.get(job.job_type, job.job_type) }}</td>
+          <td>{{ job.payload.get('target_profile_id') if job.job_type == 'profile_delete' else job.profile_id or 'όλα' }}</td>
           <td><span class="badge {{ job.status }}">{{ job.status }}</span></td>
           <td>
             {% if job.error %}<span class="warning">{{ job.error[:300] }}</span>

@@ -1,8 +1,9 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
+import pytest
 
 from app.db import Base
-from app.models import AppUser, ClientProfile, Tender, TenderLink, TenderScore
+from app.models import AppUser, BackgroundJob, ClientProfile, Tender, TenderLink, TenderScore
 from app.services.admin_cleanup import admin_cleanup_plan, execute_admin_cleanup
 
 
@@ -10,6 +11,31 @@ def _db():
     engine = create_engine('sqlite:///:memory:')
     Base.metadata.create_all(engine)
     return sessionmaker(bind=engine, expire_on_commit=False)()
+
+
+@pytest.mark.parametrize('job_type', ['signal_reconciliation', 'profile_delete', 'pdf_analysis'])
+def test_cleanup_blocks_new_worker_job_types(job_type):
+    db = _db()
+    user = AppUser(username='busy-cleanup', password_hash='x')
+    profile = ClientProfile(slug='busy', name='Busy', owner=user)
+    tender = Tender(source='khmdhs_notice', source_reference='busy', title='Busy')
+    score = TenderScore(profile=profile, tender=tender)
+    db.add_all([user, profile, tender, score])
+    db.flush()
+    db.add(BackgroundJob(id='busy', job_type=job_type, status='running', lock_key='busy',
+        payload={'target_profile_id': profile.id, 'profile_ids': [profile.id], 'tender_id': tender.id}))
+    db.commit()
+    assert admin_cleanup_plan(db, 'profile', profile.id)['active_job_count'] == 1
+    with pytest.raises(RuntimeError):
+        execute_admin_cleanup(db, 'profile', profile.id)
+    assert db.query(TenderScore).count() == 1
+
+
+def test_cleanup_busy_writer_never_deletes_scores(monkeypatch):
+    db = _db()
+    monkeypatch.setattr('app.services.admin_cleanup.try_tender_write_lock', lambda _db: False)
+    with pytest.raises(RuntimeError, match='ενεργή ενημέρωση'):
+        execute_admin_cleanup(db, 'profile', 999)
 
 
 def test_profile_cleanup_keeps_shared_and_signal_linked_tenders():
