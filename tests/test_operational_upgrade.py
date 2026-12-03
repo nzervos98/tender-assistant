@@ -26,6 +26,61 @@ def test_diavgeia_refresh_route_is_disabled():
     assert '/tenders/{tender_id}/diavgeia-refresh' not in {route.path for route in app.routes}
 
 
+def test_restart_requeues_interrupted_work_without_changing_payload():
+    db = _session()
+    job, _ = enqueue_job(db, job_type='signal_reconciliation', payload={'reconciliation_batch_offset': 3})
+    job.status = 'running'
+    job.started_at = now_utc()
+    job.heartbeat_at = now_utc()
+    db.commit()
+    assert job_queue.recover_interrupted_jobs(db) == 1
+    db.commit()
+    assert job.status == 'queued'
+    assert job.started_at is None
+    assert job.payload == {'reconciliation_batch_offset': 3}
+    assert claim_next_job(db).id == job.id
+
+
+def test_reconciliation_applies_only_unprocessed_records_and_pins_dates(monkeypatch):
+    from app.models import ApiSyncCheckpoint
+    from app.services.api_sync import sync_stream_key
+    from app.services.khmdhs_client import KhmdhsClient
+
+    db = _session()
+    cpv = '72000000-5'
+    profile = ClientProfile(slug='delta', name='Delta', cpv_codes=[cpv])
+    rows = [
+        {'referenceNumber': '26REQ000000001', 'title': 'Already applied'},
+        {'referenceNumber': '26REQ000000002', 'title': 'New page'},
+    ]
+    checkpoint = ApiSyncCheckpoint(
+        stream_key=sync_stream_key('request', 'reconciliation', [cpv]),
+        resource='request', query_fingerprint='window', applied_fingerprint='window',
+        applied_record_count=1, cached_records=rows, status='failed',
+        date_from='2026-01-01', date_to='2026-06-01', next_page=2,
+    )
+    db.add_all([profile, checkpoint])
+    db.commit()
+    client = KhmdhsClient()
+    calls = []
+
+    def search(date_from, date_to, **kwargs):
+        calls.append((date_from, date_to))
+        return rows
+
+    monkeypatch.setattr(client, 'search_requests', search)
+    monkeypatch.setattr(ingest_module, 'KhmdhsClient', lambda: client)
+    monkeypatch.setattr(ingest_module, 'collect_cpv_codes', lambda *_args, **_kwargs: [cpv])
+    monkeypatch.setattr(ingest_module, '_checkpoint_store', lambda _db: object())
+    signals, _, _ = ingest_module.ingest_khmdhs_requests(db, [profile], 3, 'delta', incremental=True, reconciliation_only=True)
+    assert calls == [('2026-01-01', '2026-06-01')]
+    assert [signal.source_reference for signal in signals] == ['26REQ000000002']
+    assert checkpoint.applied_record_count == 2
+    db.rollback()
+    assert db.get(ApiSyncCheckpoint, checkpoint.stream_key).applied_record_count == 1
+    assert db.query(Tender).count() == 0
+
+
 def test_background_job_lock_returns_existing_active_job():
     db = _session()
     profile = ClientProfile(slug='ops', name='Ops', cpv_codes=['33790000-4'])

@@ -10,8 +10,10 @@ from sqlalchemy.orm import Session, joinedload
 
 from app.config import get_settings
 from app.db import init_db, session_scope
-from app.models import ClientProfile, Tender, TenderChange, TenderScore
+from app.models import ApiSyncCheckpoint, BackgroundJob, ClientProfile, Tender, TenderChange, TenderScore
+from app.services.write_lock import acquire_tender_write_lock
 from app.services.activity import log_event
+from app.services.ingest_markers import begin_ingest_group, ingest_group_counts
 from app.services.api_sync import ApiCheckpointStore, incremental_date_range, sync_due, sync_stream_key
 from app.services.emailer import send_digest
 from app.services.early_signals import (
@@ -25,7 +27,7 @@ from app.services.khmdhs_client import KhmdhsClient, build_search_body
 from app.services.pdf import fetch_and_extract_pdf_text
 from app.services.profiles import collect_cpv_codes
 from app.services.repository import upsert_score, upsert_tender
-from app.services.scoring import cpv_match_key, rule_score_tender
+from app.services.scoring import rule_score_tender
 from app.services.opportunity_status import actionable_tender_clause, is_tender_actionable
 from app.services.timezone import today_local
 from app.services.workflow import workflow_status_filter_values
@@ -109,7 +111,7 @@ def score_and_store(
             'score': rule.score,
             'rule_score': rule.score,
             'matched_cpv': rule.matched_cpv,
-            'cpv_match_type': cpv_match_key(tender, profile),
+            'cpv_match_type': rule.cpv_match_type,
             'matched_keywords': rule.matched_keywords,
             'missing_requirements': rule.missing_requirements,
             'reasons': rule.reasons[:20],
@@ -338,6 +340,7 @@ def ingest_khmdhs_requests(
     checkpoint_store = _checkpoint_store(db)
     query_metrics: list[dict] = []
     merged: dict[str, dict] = {}
+    application_progress = []
 
     # Two product stages are enough for users while the explicit flags keep the
     # official API's three request collections from being silently mixed.
@@ -357,6 +360,7 @@ def ingest_khmdhs_requests(
                 sync_stream_key('request', 'reconciliation', batch),
                 today=today,
                 cadence_days=settings.khmdhs_signal_reconciliation_cadence_days,
+                require_application=True,
             )
         ]
         indexed_batches = due_batches[:1]
@@ -369,6 +373,7 @@ def ingest_khmdhs_requests(
             reconciliation_stream,
             today=today,
             cadence_days=settings.khmdhs_signal_reconciliation_cadence_days,
+            require_application=True,
         ):
             variants.append(('reconciliation', True, True, True, False))
         for variant, is_initial, is_approved, is_approval, cancellation_only in variants:
@@ -376,6 +381,13 @@ def ingest_khmdhs_requests(
             if variant == 'reconciliation':
                 date_from = (today - timedelta(days=max(1, min(180, settings.khmdhs_signal_reconciliation_days)))).isoformat()
                 date_to = today.isoformat()
+                checkpoint = db.get(ApiSyncCheckpoint, stream)
+                if checkpoint is not None and checkpoint.date_from and checkpoint.date_to and (
+                    checkpoint.status in {'running', 'failed'}
+                    or checkpoint.applied_fingerprint != checkpoint.query_fingerprint
+                    or checkpoint.applied_record_count < len(checkpoint.cached_records or [])
+                ):
+                    date_from, date_to = checkpoint.date_from, checkpoint.date_to
             elif incremental:
                 date_from, date_to = incremental_date_range(
                     db,
@@ -395,6 +407,7 @@ def ingest_khmdhs_requests(
                 is_initial=is_initial,
                 is_approved=is_approved,
                 is_approval=is_approval,
+                resume_unapplied=variant == 'reconciliation',
                 max_pages=(
                     max(1, settings.khmdhs_signal_reconciliation_max_pages_per_job)
                     if variant == 'reconciliation' else None
@@ -402,6 +415,18 @@ def ingest_khmdhs_requests(
                 checkpoint_store=checkpoint_store,
                 stream_key=stream,
             )
+            if variant == 'reconciliation':
+                # Network checkpoints commit separately. Application progress must
+                # commit with tenders/scores, so a failed transaction is replayable.
+                checkpoint = db.get(ApiSyncCheckpoint, stream)
+                if checkpoint is not None:
+                    db.refresh(checkpoint)
+                    applied = checkpoint.applied_record_count if checkpoint.applied_fingerprint == checkpoint.query_fingerprint else 0
+                    all_count = len(rows)
+                    rows = rows[applied:]
+                    application_progress.append((checkpoint, checkpoint.applied_fingerprint, checkpoint.applied_record_count))
+                    checkpoint.applied_fingerprint = checkpoint.query_fingerprint
+                    checkpoint.applied_record_count = all_count
             for row in rows:
                 reference = str(row.get('referenceNumber') or row.get('id') or '').strip()
                 if reference:
@@ -478,6 +503,9 @@ def ingest_khmdhs_requests(
     )
     if exact_lookup_failures:
         info['warnings'].append('linked_notice_lookup_deferred')
+        for checkpoint, fingerprint, count in application_progress:
+            checkpoint.applied_fingerprint = fingerprint
+            checkpoint.applied_record_count = count
     if any(metric['rate_limited'] for metric in query_metrics):
         info['warnings'].append('kimdis_rate_limit')
     if any(metric['transient_error'] for metric in query_metrics):
@@ -509,6 +537,7 @@ def ingest_khmdhs_requests(
                 sync_stream_key('request', 'reconciliation', batch),
                 today=today,
                 cadence_days=settings.khmdhs_signal_reconciliation_cadence_days,
+                require_application=True,
             )
             for batch_number, batch in enumerate(batches, start=1)
             if batch_number > current_batch_number
@@ -713,6 +742,7 @@ def run_ingest(
     initial_profile_backfill: bool = False,
     initial_profile_quick_days: int = 0,
     include_signal_reconciliation: bool = True,
+    ingest_group_id: str | None = None,
 ) -> dict:
     settings = get_settings()
     days_back = days_back or settings.ingest_days_back
@@ -744,19 +774,27 @@ def run_ingest(
         else:
             profiles = db.query(ClientProfile).filter(ClientProfile.is_active.is_(True)).order_by(ClientProfile.name.asc()).all()
             profile_scope = 'all_active_profiles'
+        acquire_tender_write_lock(db)
+        if profile_id is None:
+            # Daily/global runs must not clear an initial chain's recent markers
+            # while its backfill or final rescore is still queued/running.
+            active_jobs = db.query(BackgroundJob).filter(
+                BackgroundJob.status.in_(('queued', 'running')),
+                BackgroundJob.profile_id.isnot(None),
+            ).all()
+            initial_profile_ids = {
+                job.profile_id for job in active_jobs
+                if (job.payload or {}).get('initial_profile_ingest')
+                or (job.payload or {}).get('initial_profile_backfill')
+                or (job.payload or {}).get('initial_profile_stage') == 'recent'
+            }
+            profiles = [profile for profile in profiles if profile.id not in initial_profile_ids]
         profile_ids = [profile.id for profile in profiles]
-        ingest_run_id = uuid4().hex
+        ingest_run_id = ingest_group_id or uuid4().hex
         # The "new for profile" marker is profile-specific. Clear previous markers only for
         # the profile(s) covered by this run. Rescore can subsequently mark first-time profile
         # associations from the shared tender database. Dashboard/reports use TenderScore's marker.
-        if profile_ids:
-            db.query(TenderScore).filter(TenderScore.profile_id.in_(profile_ids)).update(
-                {TenderScore.is_new_in_latest_ingest: False},
-                synchronize_session=False,
-            )
-        # Keep the legacy tender-level marker as the source-level latest run marker.
-        db.query(Tender).update({Tender.is_new_in_latest_ingest: False}, synchronize_session=False)
-        db.flush()
+        begin_ingest_group(db, profile_ids, ingest_run_id)
         tenders = []
         khmdhs_tenders, khmdhs_info = ingest_khmdhs(
             db,
@@ -811,11 +849,6 @@ def run_ingest(
                     created_scores.append(score)
         db.flush()
 
-        current_matches = [
-            score for score in created_scores
-            if score.tender.source == 'khmdhs_notice'
-            and score.score >= settings.match_threshold and is_tender_actionable(score.tender)
-        ]
         matches_query = (
             db.query(TenderScore)
             .options(joinedload(TenderScore.tender), joinedload(TenderScore.profile))
@@ -831,39 +864,18 @@ def run_ingest(
         digest_matches = matches_query.order_by(TenderScore.score.desc()).limit(30).all()
         if send_email:
             send_digest(digest_matches, settings.digest_recipient_list)
-        latest_new_count = sum(
-            1 for score in created_scores
-            if score.tender.source == 'khmdhs_notice'
-            and score.is_new_in_latest_ingest and is_tender_actionable(score.tender)
-        )
         changes_detected = db.query(TenderChange).filter(TenderChange.ingest_run_id == ingest_run_id).count()
         profile_names = [profile.name for profile in profiles]
-        per_profile = {}
-        for profile in profiles:
-            profile_scores = [score for score in created_scores if score.profile_id == profile.id]
-            opportunity_scores = [score for score in profile_scores if score.tender.source == 'khmdhs_notice']
-            signal_scores = [score for score in profile_scores if score.tender.source == 'khmdhs_request']
-            per_profile[str(profile.id)] = {
-                'profile_id': profile.id,
-                'profile_name': profile.name,
-                'tenders': len(opportunity_scores),
-                'signals': len(signal_scores),
-                'new_tenders': sum(
-                    1 for score in opportunity_scores
-                    if score.is_new_in_latest_ingest and is_tender_actionable(score.tender)
-                ),
-                'scores': len(opportunity_scores),
-                'matches': sum(
-                    1 for score in opportunity_scores
-                    if score.score >= settings.match_threshold and is_tender_actionable(score.tender)
-                ),
-            }
+        per_profile = ingest_group_counts(db, profiles, ingest_run_id, settings.match_threshold)
+        latest_new_count = sum(item['new_tenders'] for item in per_profile.values())
         result = {
-            'tenders': sum(1 for tender in tenders if tender.source == 'khmdhs_notice'),
-            'signals': len(signal_tenders),
+            'ingest_run_id': ingest_run_id,
+            'chunk_tenders': sum(1 for tender in tenders if tender.source == 'khmdhs_notice'),
+            'tenders': sum(item['tenders'] for item in per_profile.values()),
+            'signals': sum(item['signals'] for item in per_profile.values()),
             'new_tenders': latest_new_count,
-            'scores': len(created_scores),
-            'matches': len(current_matches),
+            'scores': sum(item['tenders'] + item['signals'] for item in per_profile.values()),
+            'matches': sum(item['matches'] for item in per_profile.values()),
             'changes_detected': changes_detected,
             'digest_matches': len(digest_matches),
             'warnings': list(dict.fromkeys([
@@ -930,6 +942,7 @@ def signal_reconciliation_due(db: Session) -> bool:
             sync_stream_key('request', 'reconciliation', batch),
             today=today,
             cadence_days=settings.khmdhs_signal_reconciliation_cadence_days,
+            require_application=True,
         )
         for batch in _cpv_batches(cpvs, settings.khmdhs_cpv_batch_size)
     )

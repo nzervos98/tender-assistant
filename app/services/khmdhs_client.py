@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import logging
+import hashlib
+from functools import wraps
 import time
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
@@ -16,6 +18,25 @@ from app.services.timezone import app_tz
 from app.services.text_normalizer import normalize_text_tree
 
 logger = logging.getLogger(__name__)
+
+
+def serialize_checkpoint_search(function):
+    """Prevent two processes from advancing the same cached query concurrently."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        stream = kwargs.get('stream_key')
+        if not stream or kwargs.get('checkpoint_store') is None:
+            return function(*args, **kwargs)
+        with SessionLocal() as db:
+            if db.get_bind().dialect.name != 'postgresql':
+                return function(*args, **kwargs)
+            key = int.from_bytes(hashlib.sha256(('checkpoint:' + stream).encode()).digest()[:8], 'big', signed=True)
+            db.execute(text('SELECT pg_advisory_lock(:key)'), {'key': key})
+            try:
+                return function(*args, **kwargs)
+            finally:
+                db.execute(text('SELECT pg_advisory_unlock(:key)'), {'key': key})
+    return wrapped
 
 class AdaptiveRateLimiter:
     """Single-worker request pacer that slows down on 429 and recovers gradually."""
@@ -45,8 +66,8 @@ class SharedAdaptiveRateLimiter:
     """Reserve KIMDIS request slots across web and worker processes.
 
     PostgreSQL uses an advisory transaction lock plus a single persisted clock.
-    SQLite and unavailable database connections fall back to the in-process
-    adaptive limiter, which keeps unit tests and local scripts lightweight.
+    SQLite uses local pacing. PostgreSQL failures stop requests rather than
+    allowing multiple processes to bypass the shared limit.
     """
 
     _STATE_KEY = 'khmdhs'
@@ -55,7 +76,9 @@ class SharedAdaptiveRateLimiter:
     def __init__(self, requests_per_minute: int) -> None:
         rpm = max(1, min(int(requests_per_minute), 300))
         self.base_interval = 60.0 / rpm
-        self.local = AdaptiveRateLimiter(rpm)
+        settings = get_settings()
+        local_rpm = min(rpm, settings.khmdhs_maintenance_requests_per_minute) if settings.worker_role == 'maintenance' else rpm
+        self.local = AdaptiveRateLimiter(local_rpm)
 
     @staticmethod
     def _aware(value: datetime | None) -> datetime | None:
@@ -83,18 +106,16 @@ class SharedAdaptiveRateLimiter:
             row.next_allowed_at = reserved + timedelta(seconds=self.base_interval)
             db.commit()
             return max(0.0, (reserved - now).total_seconds())
-        except Exception as exc:  # pragma: no cover - defensive fallback during DB outages
+        except Exception as exc:  # pragma: no cover - fail closed during DB outages
             db.rollback()
-            logger.warning('Shared KIMDIS rate limiter unavailable; using local pacing: %s', exc)
-            return None
+            raise RuntimeError('Shared KIMDIS limiter unavailable; request was not sent') from exc
         finally:
             db.close()
 
     def wait(self) -> None:
+        self.local.wait()
         delay = self._reserve()
-        if delay is None:
-            self.local.wait()
-        elif delay > 0:
+        if delay is not None and delay > 0:
             time.sleep(delay)
 
     def success(self) -> None:
@@ -442,6 +463,7 @@ class KhmdhsClient:
         self.last_page_number = 0
         self.rate_limiter = SharedAdaptiveRateLimiter(self.settings.khmdhs_requests_per_minute)
 
+    @serialize_checkpoint_search
     def search_resource(
         self,
         resource: str,
@@ -455,6 +477,7 @@ class KhmdhsClient:
         rate_limit_retries: int | None = None,
         start_page: int = 0,
         complete_at_page_limit: bool = False,
+        resume_unapplied: bool = False,
     ) -> List[Dict[str, Any]]:
         if resource not in OPERATION_TYPES:
             raise ValueError(f'Unsupported KIMDIS resource: {resource}')
@@ -481,6 +504,7 @@ class KhmdhsClient:
                 fingerprint,
                 body,
                 initial_page=start_page,
+                resume_unapplied=resume_unapplied,
             )
             records = prepared.records
             start_page = prepared.next_page
@@ -496,7 +520,6 @@ class KhmdhsClient:
             request_timeout = timeout_seconds if timeout_seconds is not None else self.settings.khmdhs_timeout_seconds
             with httpx.Client(timeout=request_timeout, headers={'Accept': 'application/json'}) as client:
                 for page in range(start_page, start_page + max_pages):
-                    self.rate_limiter.wait()
                     self.last_pages_fetched += 1
                     url = f'{self.base_url}/khmdhs-opendata/{path}?page={page}'
                     response = None
@@ -513,6 +536,7 @@ class KhmdhsClient:
                     rate_attempt = 0
                     transport_attempt = 0
                     while True:
+                        self.rate_limiter.wait()
                         try:
                             response = client.post(url, json=body)
                         except httpx.RequestError as exc:
@@ -700,6 +724,7 @@ class KhmdhsClient:
         cancel_date_to: str = '',
         checkpoint_store: ApiCheckpointStore | None = None,
         stream_key: str | None = None,
+        resume_unapplied: bool = False,
     ) -> List[Dict[str, Any]]:
         body = build_search_body(
             resource='request',
@@ -715,6 +740,7 @@ class KhmdhsClient:
         return self.search_resource(
             'request', body, max_pages=max_pages,
             checkpoint_store=checkpoint_store, stream_key=stream_key,
+            resume_unapplied=resume_unapplied,
         )
 
     def pde_chain(self, pde_number: str) -> Dict[str, Any]:

@@ -133,3 +133,54 @@ def test_auto_ingest_removes_untouched_unmatched_score_row():
 
     assert score is None
     assert db.query(TenderScore).filter(TenderScore.tender_id == tender.id, TenderScore.profile_id == profile.id).count() == 0
+
+
+def test_ingest_chain_preserves_initial_markers_and_counts_then_resets():
+    from app.models import SystemEvent
+    from app.services.ingest_markers import begin_ingest_group, ingest_group_counts
+
+    db = _session()
+    profile = ClientProfile(slug='chain', name='Chain', cpv_codes=['33790000-4'])
+    other = ClientProfile(slug='untouched', name='Untouched', cpv_codes=['33790000-4'])
+    db.add_all([profile, other])
+    db.flush()
+    begin_ingest_group(db, [profile.id], 'chain1')
+    recent = upsert_tender(db, _data('RECENT'), ingest_run_id='chain1')
+    recent_score = upsert_score(db, recent.id, profile.id, {'score': 100}, ingest_run_id='chain1')
+    untouched = upsert_score(db, recent.id, other.id, {'score': 100}, ingest_run_id='other-chain')
+    db.add(SystemEvent(event_type='ingest', title='Recent phase', payload={'ingest_run_id': 'chain1'}))
+    db.commit()
+    begin_ingest_group(db, [profile.id], 'chain1')
+    upsert_score(db, recent.id, profile.id, {'score': 100}, ingest_run_id='chain1')
+    older = upsert_tender(db, _data('OLDER'), ingest_run_id='chain1')
+    upsert_score(db, older.id, profile.id, {'score': 100}, ingest_run_id='chain1')
+    db.commit()
+    db.refresh(recent_score)
+    assert recent_score.is_new_in_latest_ingest
+    assert ingest_group_counts(db, [profile], 'chain1', 55)[str(profile.id)]['new_tenders'] == 2
+    begin_ingest_group(db, [profile.id], 'chain2')
+    db.commit()
+    db.refresh(recent_score)
+    db.refresh(untouched)
+    assert not recent_score.is_new_in_latest_ingest
+    assert untouched.is_new_in_latest_ingest
+
+
+def test_rescore_additions_belong_to_ingest_group_and_refresh_summary():
+    from app.models import SystemEvent
+
+    db = _session()
+    profile = ClientProfile(slug='rescore-chain', name='Rescore chain', cpv_codes=['33790000-4'])
+    db.add(profile)
+    tender = upsert_tender(db, _data('SHARED-FROM-OTHER-PROFILE'), ingest_run_id='older-run')
+    event = SystemEvent(event_type='ingest', title='Initial ingest', payload={'ingest_run_id': 'chain', 'profile_id': 1})
+    db.add(event)
+    db.commit()
+    result = rescore_existing_tenders(db, profile_id=profile.id, ingest_run_id='chain')
+    db.commit()
+    score = db.query(TenderScore).one()
+    assert score.first_seen_ingest_run_id == 'chain'
+    assert result['ingest_summary']['new_tenders'] == 1
+    assert event.payload['per_profile'][str(profile.id)]['new_tenders'] == 1
+    upsert_score(db, tender.id, profile.id, {'score': 100}, ingest_run_id='chain')
+    assert score.is_new_in_latest_ingest

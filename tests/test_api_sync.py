@@ -26,6 +26,43 @@ def test_fingerprints_are_stable_for_equivalent_inputs():
     )
 
 
+def test_completed_checkpoint_with_unapplied_records_remains_due(tmp_path):
+    sessions = _database(tmp_path)
+    with sessions() as db:
+        row = ApiSyncCheckpoint(
+            stream_key='unapplied', resource='request', query_fingerprint='window',
+            status='completed', last_success_date=date.today(), cached_records=[{'id': 1}],
+            applied_record_count=0,
+        )
+        db.add(row)
+        db.commit()
+        assert sync_due(db, 'unapplied', today=date.today(), cadence_days=7, require_application=True)
+        row.applied_fingerprint = 'window'
+        row.applied_record_count = 1
+        db.commit()
+        assert not sync_due(db, 'unapplied', today=date.today(), cadence_days=7, require_application=True)
+
+
+def test_expired_cache_replays_unapplied_completed_window(tmp_path):
+    from datetime import datetime, timezone
+
+    sessions = _database(tmp_path)
+    body = {'dateFrom': '2026-01-01', 'dateTo': '2026-06-01'}
+    fingerprint = query_fingerprint('request', body)
+    with sessions() as db:
+        db.add(ApiSyncCheckpoint(
+            stream_key='replay', resource='request', query_fingerprint=fingerprint,
+            status='completed', last_success_at=datetime.now(timezone.utc) - timedelta(days=3),
+            cached_records=[{'id': 1}], next_page=1, applied_record_count=0,
+            date_from=body['dateFrom'], date_to=body['dateTo'],
+        ))
+        db.commit()
+    store = ApiCheckpointStore(sessions, cache_hours=20)
+    prepared = store.prepare('replay', 'request', fingerprint, body, resume_unapplied=True)
+    assert prepared.cache_hit
+    assert prepared.records == [{'id': 1}]
+
+
 def test_cpv_batches_are_deterministic_deduplicated_and_bounded():
     batches = _cpv_batches(['3', '1', '2', '1', '5', '4'], 2)
 

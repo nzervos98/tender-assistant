@@ -10,6 +10,7 @@ from app.models import SystemEvent, Tender, TenderScore
 from app.services.activity import log_event
 from app.services.tender_cleanup import delete_unreferenced_tenders, unreferenced_tender_query
 from app.services.timezone import now_utc
+from app.services.write_lock import acquire_tender_write_lock
 
 
 def _delete_orphans(db, dry_run: bool, min_age_days: int = 30) -> int:
@@ -51,6 +52,8 @@ def run_cleanup(
         'orphan_min_age_days': max(1, int(orphan_min_age_days)),
     }
     try:
+        if not dry_run:
+            acquire_tender_write_lock(db)
         if clear_pdf_text:
             q = db.query(Tender).filter(Tender.pdf_text.isnot(None), func.length(Tender.pdf_text) > 0)
             stats['cleared_pdf_text'] = q.count()

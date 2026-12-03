@@ -1,6 +1,13 @@
 from pathlib import Path
 
 
+def test_profile_picker_is_visible_above_dashboard_results():
+    template = Path('app/templates/dashboard.html').read_text(encoding='utf-8')
+    assert 'class="dashboard-profile-picker"' in template
+    assert 'onchange="this.form.requestSubmit()"' in template
+    assert template.index('class="dashboard-profile-picker"') < template.index('class="dashboard-view-switch"')
+
+
 def test_dashboard_gates_all_profiles_to_admin_and_keeps_actions_next_to_filters():
     template = Path('app/templates/dashboard.html').read_text(encoding='utf-8')
     main = Path('app/main.py').read_text(encoding='utf-8')

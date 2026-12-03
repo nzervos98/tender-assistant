@@ -7,7 +7,7 @@ from typing import Iterable, List, Optional
 from app.models import ClientProfile, Tender
 from app.services.text_normalizer import normalize_greek_text
 from app.services.geography import preferred_region_match_details, preferred_region_matches, tender_effective_region_text
-from app.services.cpv_catalog import cpv_record, cpv_selected_ancestor, cpv_descendant_codes
+from app.services.cpv_catalog import cpv_record, cpv_selected_ancestor, cpv_has_children
 
 
 @dataclass
@@ -18,6 +18,7 @@ class RuleScore:
     missing_requirements: List[str] = field(default_factory=list)
     reasons: List[str] = field(default_factory=list)
     recommended_action: str = 'review'
+    cpv_match_type: str = 'none'
 
 
 # CPV determines the relevance band. Optional profile criteria can only rank a
@@ -179,18 +180,20 @@ def _unique_nonempty(values: Iterable[str]) -> List[str]:
 
 
 def _cpv_has_children(code: str) -> bool:
-    return bool(cpv_descendant_codes(code))
+    return cpv_has_children(code)
 
 
 def rule_score_tender(tender: Tender, profile: ClientProfile) -> RuleScore:
-    metadata_text = normalize_text(' '.join([
-        tender.title or '',
-        tender.organization_name or '',
-        ' '.join(tender.cpv_descriptions.values() if tender.cpv_descriptions else []),
-    ]))
-    pdf_text = normalize_text(tender.pdf_text or '')
-    has_pdf_text = bool(pdf_text.strip())
-    text = normalize_text(' '.join([metadata_text, pdf_text]))
+    text = ''
+    has_pdf_text = False
+    if profile.required_certificates:
+        metadata_text = normalize_text(' '.join([
+            tender.title or '', tender.organization_name or '',
+            ' '.join(tender.cpv_descriptions.values() if tender.cpv_descriptions else []),
+        ]))
+        pdf_text = normalize_text(tender.pdf_text or '')
+        has_pdf_text = bool(pdf_text.strip())
+        text = normalize_text(' '.join([metadata_text, pdf_text]))
 
     reasons: List[str] = []
     penalties = 0.0
@@ -332,4 +335,4 @@ def rule_score_tender(tender: Tender, profile: ClientProfile) -> RuleScore:
         action = 'ignore'
     # matched_keywords remains in the persistence contract for backwards-compatible
     # database reads, but keyword-based scoring is retired.
-    return RuleScore(score, matched_cpv, [], missing_requirements, reasons, action)
+    return RuleScore(score, matched_cpv, [], missing_requirements, reasons, action, category)

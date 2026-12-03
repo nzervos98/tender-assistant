@@ -208,6 +208,7 @@
     .drawer-toggle:checked ~ .side-drawer { transform:translateX(0); }
     .dashboard-shell { display:block; }
     .dashboard-main { min-width:0; }
+    .dashboard-profile-picker { max-width:560px; margin:0 0 16px; }
     .dashboard-shell > .side-drawer { position:fixed; top:0; left:0; right:auto; width:min(410px, 94vw); height:100vh; height:100dvh; max-height:none; overflow-x:hidden; overflow-y:auto; transform:translateX(-104%); transition:transform .2s ease; border:0; border-right:1px solid #e2e8f0; border-radius:0; box-shadow:18px 0 42px rgba(15,23,42,.2); z-index:90; padding:16px; }
     .drawer-toggle:checked ~ .dashboard-shell > .side-drawer { transform:translateX(0); }
     .dashboard-shell .drawer-head { position:sticky; top:-16px; margin:0 0 12px; padding:0 0 10px; background:#fff; z-index:2; }
@@ -665,6 +666,7 @@
         statusText.textContent = labels[state.status] || 'Ενημέρωση κατάστασης…';
         if (state.status === 'completed') {
           if (state.job_type === 'ingest') ingestResult = state.result || {};
+          if (state.result?.ingest_summary) ingestResult = state.result.ingest_summary;
           const followupId = nextJobId(state);
           source.close();
           if (followupId) {

@@ -6,6 +6,7 @@ from sqlalchemy import exists
 from sqlalchemy.orm import Session
 
 from app.models import Tender, TenderLink, TenderScore
+from app.services.write_lock import acquire_tender_write_lock
 
 
 def unreferenced_tender_query(db: Session, candidate_ids: Iterable[int]):
@@ -25,6 +26,7 @@ def unreferenced_tender_query(db: Session, candidate_ids: Iterable[int]):
 
 def delete_unreferenced_tenders(db: Session, candidate_ids: Iterable[int]) -> int:
     """Delete only candidate tenders with no profile score and no lifecycle edge."""
+    acquire_tender_write_lock(db)
     orphaned = unreferenced_tender_query(db, candidate_ids).all()
     count = len(orphaned)
     for tender in orphaned:

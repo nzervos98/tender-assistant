@@ -52,8 +52,13 @@ def incremental_date_range(
     return start.isoformat(), today.isoformat()
 
 
-def sync_due(db: Session, stream_key: str, *, today: date, cadence_days: int) -> bool:
+def sync_due(db: Session, stream_key: str, *, today: date, cadence_days: int, require_application: bool = False) -> bool:
     checkpoint = db.get(ApiSyncCheckpoint, stream_key)
+    if checkpoint is not None and require_application and (
+        checkpoint.applied_fingerprint != checkpoint.query_fingerprint
+        or checkpoint.applied_record_count < len(checkpoint.cached_records or [])
+    ):
+        return True
     if checkpoint is None or checkpoint.last_success_date is None:
         return True
     return checkpoint.last_success_date <= today - timedelta(days=max(1, cadence_days))
@@ -84,6 +89,7 @@ class ApiCheckpointStore:
         body: dict[str, Any],
         *,
         initial_page: int = 0,
+        resume_unapplied: bool = False,
     ) -> PreparedCheckpoint:
         db = self.session_factory()
         try:
@@ -94,7 +100,8 @@ class ApiCheckpointStore:
                 if completed_at is not None and completed_at.tzinfo is None:
                     completed_at = completed_at.replace(tzinfo=timezone.utc)
                 fresh = completed_at is not None and completed_at >= now - timedelta(hours=self.cache_hours)
-                if row.status == 'completed' and fresh:
+                unapplied = row.applied_fingerprint != fingerprint or row.applied_record_count < len(row.cached_records or [])
+                if row.status == 'completed' and (fresh or (resume_unapplied and unapplied)):
                     return PreparedCheckpoint(
                         list(row.cached_records or []), row.next_page, True, False,
                         row.total_pages, row.total_elements,

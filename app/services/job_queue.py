@@ -49,10 +49,14 @@ def enqueue_job(
     requested_by_user_id: int | None = None,
     payload: dict[str, Any] | None = None,
     available_at: datetime | None = None,
+    queue_name: str | None = None,
 ) -> tuple[BackgroundJob, bool]:
     if job_type not in JOB_TYPES:
         raise ValueError(f'Unsupported background job type: {job_type}')
     payload = payload or {}
+    queue_name = queue_name or ('maintenance' if payload.get('scheduled') or job_type in {'cleanup', 'signal_reconciliation'} else 'interactive')
+    if queue_name not in {'interactive', 'maintenance'}:
+        raise ValueError('Invalid worker queue')
     lock_key = job_lock_key(job_type, profile_id, payload, requested_by_user_id)
     existing = (
         db.query(BackgroundJob)
@@ -61,11 +65,14 @@ def enqueue_job(
         .first()
     )
     if existing is not None:
+        if existing.status == 'queued' and queue_name == 'interactive':
+            existing.queue_name = 'interactive'
         return existing, False
 
     job = BackgroundJob(
         id=uuid4().hex,
         job_type=job_type,
+        queue_name=queue_name,
         status='queued',
         lock_key=lock_key,
         profile_id=profile_id,
@@ -91,17 +98,19 @@ def enqueue_job(
     return job, True
 
 
-def recover_stale_jobs(db: Session, stale_after_minutes: int = 60) -> int:
+def recover_stale_jobs(db: Session, stale_after_minutes: int = 60, queue_name: str = 'all') -> int:
     cutoff = now_utc() - timedelta(minutes=max(5, stale_after_minutes))
-    stale = (
+    query = (
         db.query(BackgroundJob)
         .filter(
             BackgroundJob.status == 'running',
             BackgroundJob.heartbeat_at.isnot(None),
             BackgroundJob.heartbeat_at < cutoff,
         )
-        .all()
     )
+    if queue_name != 'all':
+        query = query.filter(BackgroundJob.queue_name == queue_name)
+    stale = query.all()
     for job in stale:
         job.status = 'failed'
         job.error = 'Worker heartbeat expired before the job completed.'
@@ -109,7 +118,24 @@ def recover_stale_jobs(db: Session, stale_after_minutes: int = 60) -> int:
     return len(stale)
 
 
-def claim_next_job(db: Session) -> BackgroundJob | None:
+def recover_interrupted_jobs(db: Session, queue_name: str = 'all') -> int:
+    """Called only while holding the scheduler's exclusive lifetime lock."""
+    query = db.query(BackgroundJob).filter(BackgroundJob.status == 'running')
+    if queue_name != 'all':
+        query = query.filter(BackgroundJob.queue_name == queue_name)
+    jobs = query.all()
+    for job in jobs:
+        job.status = 'queued'
+        job.started_at = None
+        job.heartbeat_at = None
+        job.finished_at = None
+        job.available_at = now_utc()
+        job.error = None
+    db.flush()
+    return len(jobs)
+
+
+def claim_next_job(db: Session, queue_name: str = 'all') -> BackgroundJob | None:
     now = now_utc()
     query = (
         db.query(BackgroundJob)
@@ -126,6 +152,8 @@ def claim_next_job(db: Session) -> BackgroundJob | None:
             BackgroundJob.created_at.asc(),
         )
     )
+    if queue_name != 'all':
+        query = query.filter(BackgroundJob.queue_name == queue_name)
     if db.get_bind().dialect.name == 'postgresql':
         query = query.with_for_update(skip_locked=True)
     job = query.first()
@@ -185,6 +213,8 @@ def _complete_with_ingest_continuation(
         next_attempt = 0 if cooling_down else attempt + 1
         continuation_cycle = max(0, int(payload.get('continuation_cycle') or 0)) + int(cooling_down)
         continuation_payload = {
+            **{key: value for key, value in payload.items() if key.startswith('initial_profile_')},
+            'ingest_group_id': payload.get('ingest_group_id') or payload.get('root_ingest_job_id') or job.id,
             'days': int(payload.get('days') or settings.ingest_days_back),
             'scheduled': bool(payload.get('scheduled')),
             'continuation': True,
@@ -204,6 +234,7 @@ def _complete_with_ingest_continuation(
             requested_by_user_id=job.requested_by_user_id,
             payload=continuation_payload,
             available_at=available_at,
+            queue_name=job.queue_name,
         )
         result['continuation_job'] = {
             'id': continuation.id,
@@ -262,6 +293,7 @@ def _complete_with_initial_profile_backfill(
 
         full_days = max(1, min(int(payload.get('initial_profile_ingest_days') or 30), 180))
         backfill_payload = {
+            'ingest_group_id': payload.get('ingest_group_id') or payload.get('root_ingest_job_id') or job.id,
             'days': full_days,
             'initial_profile_backfill': True,
             'initial_profile_ingest_quick_days': max(
@@ -276,6 +308,7 @@ def _complete_with_initial_profile_backfill(
             profile_id=job.profile_id,
             requested_by_user_id=job.requested_by_user_id,
             payload=backfill_payload,
+            queue_name=job.queue_name,
         )
         result['backfill_job'] = {
             'id': backfill.id,
@@ -398,6 +431,7 @@ def execute_job(job: BackgroundJob) -> None:
                 initial_profile_backfill=bool(payload.get('initial_profile_backfill')),
                 initial_profile_quick_days=int(payload.get('initial_profile_ingest_quick_days') or 0),
                 include_signal_reconciliation=False,
+                ingest_group_id=payload.get('ingest_group_id') or payload.get('root_ingest_job_id') or job.id,
             )
             if result.get('continuation_required'):
                 _complete_with_ingest_continuation(
@@ -421,7 +455,10 @@ def execute_job(job: BackgroundJob) -> None:
                     followup_db,
                     job_type='rescore',
                     profile_id=job.profile_id,
-                    payload={'after_ingest_job_id': job.id},
+                    payload={'after_ingest_job_id': job.id, 'ingest_group_id': result.get('ingest_run_id'),
+                        'initial_profile_ingest': bool(payload.get('initial_profile_ingest') or payload.get('initial_profile_backfill'))},
+                    requested_by_user_id=job.requested_by_user_id,
+                    queue_name=job.queue_name,
                 )
                 followup_db.commit()
                 result['rescore_job'] = {'id': followup.id, 'queued': created}
@@ -437,7 +474,7 @@ def execute_job(job: BackgroundJob) -> None:
         elif job.job_type == 'rescore':
             db = SessionLocal()
             try:
-                result = rescore_existing_tenders(db, profile_id=job.profile_id)
+                result = rescore_existing_tenders(db, profile_id=job.profile_id, ingest_run_id=payload.get('ingest_group_id'))
                 db.commit()
             finally:
                 db.close()
@@ -499,12 +536,12 @@ def execute_job(job: BackgroundJob) -> None:
         _complete(job.id, error=f'{type(exc).__name__}: {exc}')
 
 
-def process_one_job() -> bool:
+def process_one_job(queue_name: str = 'all') -> bool:
     db = SessionLocal()
     try:
-        recover_stale_jobs(db)
+        recover_stale_jobs(db, queue_name=queue_name)
         db.commit()
-        job = claim_next_job(db)
+        job = claim_next_job(db, queue_name=queue_name)
     finally:
         db.close()
     if job is None:
