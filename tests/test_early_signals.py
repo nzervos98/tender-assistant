@@ -1,11 +1,12 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from datetime import datetime, timezone
+import json
 from starlette.requests import Request
 
 from app.db import Base
 from app.jobs import ingest
-from app.main import dashboard_summary, early_signals, templates
+from app.main import dashboard_summary, early_signals, signal_insights, templates
 from app.models import AppUser, ClientProfile, Tender, TenderLink, TenderScore
 from app.services.early_signals import (
     linked_notice_references,
@@ -53,6 +54,11 @@ def test_early_signal_and_search_templates_compile():
     assert "{% if tender.source != 'khmdhs_request' %}" in tender_template
     assert 'action="/scores/{{ s.id }}/workflow"' in tender_template
     assert 'active_notice_count' in signals_template
+    assert 'data-signal-calendar' in signals_template
+    assert 'data-signals-map' in signals_template
+    assert 'signals-filter-drawer-scroll' in signals_template
+    assert 'signals-map-toggle-state' in signals_template
+    assert 'signals-insights.js' in signals_template
     assert "'page_url': page_url" in early_signals_route
     assert 'user_status: str' not in early_signals_route
 
@@ -100,6 +106,34 @@ def test_early_signal_filters_apply_amount_dates_and_nuts(monkeypatch, tmp_path)
     nuts_filter = next(item for item in response.context['active_filters'] if item['label'].startswith('NUTS'))
     assert 'nuts_code=' not in nuts_filter['url']
     assert 'amount_from=1000' in nuts_filter['url']
+    multi_response = early_signals(
+        request=request, db=db, profile_id=str(profile.id), nuts_code=['EL30', 'EL51'],
+        amount_from='1000', amount_to='2000', delivery_date_to='2027-02-01',
+    )
+    assert multi_response.context['pagination']['total_results'] == 3
+    assert 'nuts_code=EL30' in multi_response.context['page_url'](2)
+    assert 'nuts_code=EL51' in multi_response.context['page_url'](2)
+
+
+def test_signal_insights_aggregate_region_and_estimated_need_counts(monkeypatch, tmp_path):
+    db = _db(tmp_path)
+    admin = AppUser(username='signal-insights-admin', password_hash='x', role='admin', is_active=True)
+    profile = ClientProfile(slug='signal-insights-profile', name='Signal insights', cpv_codes=['72000000-5'], is_active=True)
+    signal = Tender(
+        source='khmdhs_request', source_reference='insights-1', title='Need', signal_stage='initial',
+        raw={'nutsCode': {'key': 'EL301'}, 'procurementDeliveryDate': '2026-11-12'},
+    )
+    db.add_all([admin, profile, TenderScore(tender=signal, profile=profile, score=80)])
+    db.commit()
+    monkeypatch.setattr('app.main.current_user_from_request', lambda _request: admin)
+    request = Request({'type': 'http', 'method': 'GET', 'path': '/api/signals/insights', 'query_string': b'', 'headers': []})
+    request.state.current_user = admin
+
+    response = signal_insights(request=request, db=db, profile_id=str(profile.id), month='2026-11')
+
+    assert json.loads(response.body) == {
+        'month': '2026-11', 'region_counts': {'EL301': 1}, 'date_counts': {'2026-11-12': 1},
+    }
 
 
 def test_signal_stage_is_monotonic_and_link_aware():

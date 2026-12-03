@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_nuts_multi_picker.html" import nuts_multi_picker %}
 {% block content %}
 {% if job_id %}
   {% set job_label = 'Ενημέρωση διαγωνισμών και πρώιμων σημάτων' %}
@@ -34,7 +35,19 @@
           <label class="field">Εκτιμώμενη ανάγκη από<input type="date" name="delivery_date_from" value="{{ delivery_date_from }}"></label>
           <label class="field">Εκτιμώμενη ανάγκη έως<input type="date" name="delivery_date_to" value="{{ delivery_date_to }}"></label>
         </div>
-        <label class="field">NUTS έδρας φορέα (π.χ. EL30)<input type="search" name="nuts_code" value="{{ nuts_code }}" placeholder="Κωδικός ή ευρύτερη περιοχή" autocapitalize="characters"></label>
+        <div class="deadline-calendar signal-delivery-calendar" data-signal-calendar data-api-url="/api/signals/insights" data-date-from="delivery_date_from" data-date-to="delivery_date_to">
+          <div class="deadline-calendar-head"><button type="button" data-calendar-prev aria-label="Προηγούμενος μήνας">‹</button><strong data-calendar-month></strong><button type="button" data-calendar-next aria-label="Επόμενος μήνας">›</button></div>
+          <div class="deadline-calendar-weekdays" aria-hidden="true"><span>Δε</span><span>Τρ</span><span>Τε</span><span>Πε</span><span>Πα</span><span>Σα</span><span>Κυ</span></div>
+          <div class="deadline-calendar-days" data-calendar-days role="grid" aria-label="Ημερολόγιο εκτιμώμενων ημερομηνιών ανάγκης"></div>
+        </div>
+        <small class="signal-insights-caption">Μετρά σήματα του επιλεγμένου σταδίου και CPV match.</small>
+        {{ nuts_multi_picker('nuts_code', 'signals-region', 'Έδρα φορέα', nuts_code, nuts_options_grouped, 'Όλες οι περιοχές.', false) }}
+        <button class="signals-map-toggle" type="button" data-signals-map-toggle aria-expanded="true" aria-controls="signals-region-map"><span>Χάρτης περιοχών</span><span class="signals-map-toggle-state" data-map-toggle-state>Εμφανής</span><span class="signals-map-switch" aria-hidden="true"><i></i></span></button>
+        <div class="nuts-map-panel signals-map-panel" id="signals-region-map" data-signals-map data-geojson-url="/static/nuts_level2_greece.geojson" data-api-url="/api/signals/insights">
+          <div class="nuts-map-status" data-map-status role="status" aria-live="polite"></div>
+          <svg class="nuts-map-svg" data-map-svg viewBox="0 0 460 490" role="group" aria-label="Πρώιμα σήματα ανά περιφέρεια NUTS"></svg>
+          <small>Έδρα φορέα · χρωματισμός ανά πλήθος (1–2, 3–9, 10+) · επιλογή περιφέρειας φιλτράρει τη λίστα. Μετρά το επιλεγμένο στάδιο και CPV match.</small>
+        </div>
       </div>
     </details>
     <div class="dashboard-filter-actions"><button type="submit" class="sr-only">Ενημέρωση αποτελεσμάτων</button><span class="filter-feedback" data-signals-filter-feedback role="status" aria-live="polite"></span><a class="button light" href="/signals?profile_id={{ profile_id or 0 }}">Καθαρισμός</a></div>
@@ -70,14 +83,27 @@
       const open = state.checked;
       widget.setAttribute('aria-expanded', String(open));
       document.body.classList.toggle('filter-widget-open', open);
+      sessionStorage.setItem('signals-filter-drawer-open', open ? '1' : '0');
       if (open) requestAnimationFrame(() => panel.querySelector('select')?.focus());
       else widget.focus();
     });
     widget.addEventListener('click', () => setOpen(!state.checked));
     close?.addEventListener('click', () => setOpen(false));
     document.addEventListener('keydown', event => { if (event.key === 'Escape' && state.checked) setOpen(false); });
+    window.addEventListener('pagehide', () => {
+      sessionStorage.setItem('signals-filter-drawer-open', state.checked ? '1' : '0');
+      if (state.checked) sessionStorage.setItem('signals-filter-drawer-scroll', String(panel.scrollTop));
+      else sessionStorage.removeItem('signals-filter-drawer-scroll');
+    });
+    if (sessionStorage.getItem('signals-filter-drawer-open') === '1') {
+      setOpen(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        panel.scrollTop = Number(sessionStorage.getItem('signals-filter-drawer-scroll') || 0);
+      }));
+    }
     let timer;
     form.querySelectorAll('select, input').forEach(field => {
+      if (!field.name) return;
       field.addEventListener(field.type === 'search' || field.type === 'number' ? 'input' : 'change', () => {
         clearTimeout(timer);
         feedback.textContent = 'Ενημέρωση αποτελεσμάτων…';
@@ -87,6 +113,7 @@
   })();
   </script>
 
+  <script src="/static/signals-insights.js" defer></script>
   <nav class="dashboard-view-switch" aria-label="Ενότητα dashboard"><a href="/?profile_id={{ profile_id or 0 }}" title="Ενεργοί ή χωρίς γνωστή προθεσμία"><span>Διαγωνισμοί</span> <span class="count-pill">{{ active_notice_count }}</span></a><a class="active" href="/signals?profile_id={{ profile_id or 0 }}">Πρώιμα σήματα <span class="count-pill">{{ stage_counts.active }}</span></a></nav>
   <form class="results-search-form" method="get" action="/signals" role="search" data-live-search>
     {% for name, value in request.query_params.multi_items() if name not in ('q', 'page', 'job_id', 'job_created') %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}

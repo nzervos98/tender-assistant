@@ -1680,6 +1680,90 @@ def dashboard_deadline_counts(
     return JSONResponse({'month': month, 'counts': counts})
 
 
+@app.get('/api/signals/insights', dependencies=[AuthDep])
+def signal_insights(
+    request: Request,
+    db: Session = DbDep,
+    profile_id: str = '',
+    month: str = '',
+    stage: str = 'active',
+    match_type: str = 'all',
+) -> JSONResponse:
+    """Small aggregates for the early-signal map and estimated-need calendar."""
+    current_user = current_user_from_request(request)
+    if not re.fullmatch(r'\d{4}-\d{2}', month):
+        raise HTTPException(status_code=422, detail='Month must use YYYY-MM format')
+    try:
+        year, month_number = (int(part) for part in month.split('-', 1))
+        month_start = date(year, month_number, 1)
+        next_month = date(year + (month_number == 12), 1 if month_number == 12 else month_number + 1, 1)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail='Invalid month') from exc
+
+    profiles = _visible_profiles_query(db, current_user).all()
+    selected_profile_id = _default_dashboard_profile_id(current_user, profiles, profile_id)
+    if selected_profile_id and _get_visible_profile(db, current_user, selected_profile_id) is None:
+        raise HTTPException(status_code=404, detail='Profile not found')
+
+    nuts_expr = Tender.raw['nutsCode']['key'].as_string()
+    delivery_expr = Tender.raw['procurementDeliveryDate'].as_string()
+    base = (
+        db.query(Tender)
+        .join(TenderScore, TenderScore.tender_id == Tender.id)
+        .join(ClientProfile, ClientProfile.id == TenderScore.profile_id)
+        .filter(Tender.source == 'khmdhs_request')
+    )
+    if selected_profile_id:
+        base = base.filter(TenderScore.profile_id == selected_profile_id)
+    elif not current_user.is_admin:
+        base = base.filter(ClientProfile.owner_user_id == current_user.id)
+    allowed_stages = {'active', 'initial', 'approved', 'converted', 'cancelled', 'all'}
+    stage = stage if stage in allowed_stages else 'active'
+    if stage == 'active':
+        base = base.filter(Tender.signal_stage.in_(('initial', 'approved')))
+    elif stage != 'all':
+        base = base.filter(Tender.signal_stage == stage)
+    match_type = match_type if match_type in DASHBOARD_MATCH_TYPES else 'all'
+    if match_type != 'all':
+        base = base.filter(TenderScore.cpv_match_type == match_type)
+
+    region_rows = (
+        base.with_entities(nuts_expr, func.count(func.distinct(Tender.id)))
+        .filter(nuts_expr.is_not(None))
+        .group_by(nuts_expr)
+        .all()
+    )
+    delivery_start = month_start.isoformat()
+    delivery_end = next_month.isoformat()
+    date_rows = (
+        base.with_entities(delivery_expr, func.count(func.distinct(Tender.id)))
+        .filter(delivery_expr >= delivery_start, delivery_expr < delivery_end)
+        .group_by(delivery_expr)
+        .all()
+    )
+    region_counts = {str(code): int(count) for code, count in region_rows if code}
+    date_counts = {str(day): int(count) for day, count in date_rows if day}
+    return JSONResponse({'month': month, 'region_counts': region_counts, 'date_counts': date_counts})
+
+
+@app.get('/api/dashboard/region-counts', dependencies=[AuthDep])
+def dashboard_region_counts(request: Request, db: Session = DbDep, profile_id: str = '') -> JSONResponse:
+    user = current_user_from_request(request)
+    profiles = _visible_profiles_query(db, user).all()
+    selected_id = _default_dashboard_profile_id(user, profiles, profile_id)
+    if selected_id and _get_visible_profile(db, user, selected_id) is None:
+        raise HTTPException(status_code=404, detail='Profile not found')
+    query = db.query(TenderScore).join(Tender).filter(
+        Tender.source == 'khmdhs_notice', actionable_tender_clause(now_utc()),
+        ~TenderScore.user_status.in_(workflow_status_filter_values('not_relevant')),
+    )
+    query = query.filter(TenderScore.profile_id == selected_id) if selected_id else _filter_scores_for_user(query, user)
+    regions = [item for options in nuts_options_grouped().values() for item in options if item['level'] == 'nuts2']
+    columns = [func.count(func.distinct(case((or_(*region_filter_expressions([item['code']])), Tender.id)))).label(item['code']) for item in regions]
+    row = query.with_entities(*columns).one()
+    return JSONResponse({'counts': {item['code']: int(row[index]) for index, item in enumerate(regions)}})
+
+
 @app.post('/ingest/run', dependencies=[AuthDep])
 def run_ingest_now(
     request: Request,
@@ -1756,7 +1840,7 @@ def early_signals(
     request_date_to: str = '',
     delivery_date_from: str = '',
     delivery_date_to: str = '',
-    nuts_code: str = '',
+    nuts_code: Annotated[list[str] | None, Query()] = None,
     page: int = 1,
     job_id: str = '',
     job_created: str = '',
@@ -1782,7 +1866,7 @@ def early_signals(
     request_date_to, request_date_to_value = _dashboard_date(request_date_to)
     delivery_date_from, delivery_date_from_value = _dashboard_date(delivery_date_from)
     delivery_date_to, delivery_date_to_value = _dashboard_date(delivery_date_to)
-    nuts_code = nuts_code.strip().upper()
+    nuts_codes = [str(value).split(' —', 1)[0].strip().upper() for value in _split_lines(nuts_code)]
     base = (
         db.query(TenderScore)
         .options(
@@ -1819,10 +1903,10 @@ def early_signals(
         base = base.filter(delivery_date_expr >= delivery_date_from_value.isoformat())
     if delivery_date_to_value is not None:
         base = base.filter(delivery_date_expr <= delivery_date_to_value.isoformat())
-    if nuts_code:
+    if nuts_codes:
         nuts_expr = Tender.raw['nutsCode']['key'].as_string()
         # NUTS prefixes are hierarchical: e.g. EL30 also covers EL301/EL302.
-        base = base.filter(func.upper(nuts_expr).startswith(nuts_code))
+        base = base.filter(or_(*(func.upper(nuts_expr).startswith(code) for code in nuts_codes)))
     q_clean = q.strip()
     if q_clean:
         pattern = f'%{q_clean}%'
@@ -1991,10 +2075,10 @@ def early_signals(
             'match_type': match_type, 'q': q_clean, 'amount_from': amount_from,
             'amount_to': amount_to, 'request_date_from': request_date_from,
             'request_date_to': request_date_to, 'delivery_date_from': delivery_date_from,
-            'delivery_date_to': delivery_date_to, 'nuts_code': nuts_code, 'page': number,
+            'delivery_date_to': delivery_date_to, 'nuts_code': nuts_codes, 'page': number,
         }
         params.update(updates)
-        return '/signals?' + urlencode({key: value for key, value in params.items() if value not in ('', None)})
+        return '/signals?' + urlencode({key: value for key, value in params.items() if value not in ('', None)}, doseq=True)
 
     signal_filter_labels = {
         'stage': {'initial': 'Νέα αιτήματα', 'approved': 'Εγκεκριμένα', 'converted': 'Έγιναν διαγωνισμοί', 'cancelled': 'Ματαιωμένα', 'all': 'Όλα τα στάδια'},
@@ -2017,10 +2101,11 @@ def early_signals(
         ('request_date_to', request_date_to, f'Καταχώριση έως {request_date_to}'),
         ('delivery_date_from', delivery_date_from, f'Ανάγκη από {delivery_date_from}'),
         ('delivery_date_to', delivery_date_to, f'Ανάγκη έως {delivery_date_to}'),
-        ('nuts_code', nuts_code, f'NUTS φορέα: {nuts_code}'),
     ):
         if value:
             active_filters.append({'label': label, 'url': page_url(1, **{name: ''})})
+    for code in nuts_codes:
+        active_filters.append({'label': f'NUTS φορέα: {code}', 'url': page_url(1, nuts_code=[item for item in nuts_codes if item != code])})
 
     return templates.TemplateResponse(request, 'signals.html', {
         'request': request,
@@ -2046,7 +2131,8 @@ def early_signals(
         'request_date_to': request_date_to,
         'delivery_date_from': delivery_date_from,
         'delivery_date_to': delivery_date_to,
-        'nuts_code': nuts_code,
+        'nuts_code': nuts_codes,
+        'nuts_options_grouped': nuts_options_grouped(),
         'active_filters': active_filters,
         'page_url': page_url,
         'return_to_url': request.url.path + (f'?{request.url.query}' if request.url.query else ''),

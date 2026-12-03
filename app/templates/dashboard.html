@@ -400,6 +400,19 @@
         if (!response.ok) throw new Error('map request failed');
         const geojson = await response.json();
         drawMap(geojson);
+        const countsUrl = new URL('/api/dashboard/region-counts', window.location.href);
+        countsUrl.searchParams.set('profile_id', document.querySelector('[name="profile_id"]')?.value || '0');
+        try {
+          const countsResponse = await fetch(countsUrl, { credentials: 'same-origin' });
+          if (countsResponse.ok) {
+            const payload = await countsResponse.json();
+            svg.querySelectorAll('[data-nuts-code]').forEach(path => {
+              path.dataset.regionCount = String(payload.counts?.[path.dataset.nutsCode] || 0);
+              const title = path.querySelector('title');
+              if (title) title.textContent += ` · ${path.dataset.regionCount} ενεργοί διαγωνισμοί`;
+            });
+          }
+        } catch (_error) { /* Region selection remains available. */ }
         svg.dataset.loaded = '1';
         if (status) status.textContent = '';
         picker.querySelectorAll('input[name="region"]').forEach(box => box.addEventListener('change', updateMapSelection));
@@ -466,8 +479,9 @@
       const label = region.closest('.region-card')?.dataset.regionLabel || code;
       title.textContent = label;
       path.appendChild(title);
-      path.addEventListener('pointerenter', () => { if (status) status.textContent = label; });
-      path.addEventListener('focus', () => { if (status) status.textContent = label; });
+      const hoverLabel = () => path.dataset.regionCount === undefined ? label : `${label} · ${path.dataset.regionCount} ενεργοί διαγωνισμοί`;
+      path.addEventListener('pointerenter', () => { if (status) status.textContent = hoverLabel(); });
+      path.addEventListener('focus', () => { if (status) status.textContent = hoverLabel(); });
       const activate = () => {
         const codePrefix = code;
         const boxes = Array.from(picker.querySelectorAll('input[name="region"]'));
