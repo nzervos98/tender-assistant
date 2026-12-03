@@ -1,4 +1,5 @@
 {% extends "base.html" %}
+{% from "_nuts_multi_picker.html" import nuts_multi_picker %}
 {% block content %}
 {% if job_id %}
   {% set job_label = 'Ενημέρωση διαγωνισμών και πρώιμων σημάτων' %}
@@ -7,15 +8,49 @@
 {% endif %}
 <input type="checkbox" id="dashboard-drawer-toggle" class="drawer-toggle" aria-hidden="true">
 <label class="drawer-backdrop" for="dashboard-drawer-toggle" aria-label="Κλείσιμο μενού"></label>
+<button class="dashboard-filter-widget" type="button" data-signals-filter-toggle aria-controls="signals-filter-drawer" aria-expanded="false">
+  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7L3 5z"/></svg>
+  <span>Φίλτρα</span>{% if active_filters %}<span class="filter-count">{{ active_filters|length }}</span>{% endif %}
+</button>
 <div class="dashboard-shell">
-<aside class="side-drawer" aria-label="Φίλτρα πρώιμων σημάτων">
-  <div class="drawer-head"><div><h2>Αναζήτηση</h2>{% if selected_profile %}<p class="muted">Ενεργό προφίλ: {{ selected_profile.name }}</p>{% endif %}</div><label class="button light drawer-close" for="dashboard-drawer-toggle">Κλείσιμο</label></div>
-  <form class="drawer-section" method="get" action="/signals">
+<aside class="side-drawer" id="signals-filter-drawer" role="dialog" aria-modal="true" aria-label="Φίλτρα πρώιμων σημάτων" tabindex="-1">
+  <div class="drawer-head"><div><h2>Αναζήτηση</h2>{% if selected_profile %}<p class="muted">Ενεργό προφίλ: {{ selected_profile.name }}</p>{% endif %}</div><button class="button light drawer-close" type="button" data-signals-filter-close>Κλείσιμο</button></div>
+  <form id="signals-filter-form" class="drawer-section dashboard-filter-form" method="get" action="/signals">
     <h3>Φίλτρα</h3><input type="hidden" name="stage" value="{{ stage }}">
     <input type="hidden" name="proc_status" value="{{ proc_status }}"><input type="hidden" name="q" value="{{ q }}">
     <label class="field">Προφίλ<select name="profile_id">{% if request.state.current_user.is_admin %}<option value="0" {% if not profile_id %}selected{% endif %}>Όλα τα προφίλ</option>{% endif %}{% for profile in profiles %}<option value="{{ profile.id }}" {% if profile_id == profile.id %}selected{% endif %}>{{ profile.name }}{% if not profile.is_active %} (ανενεργό){% endif %}</option>{% endfor %}</select></label>
     <label class="field">Κατηγορία CPV<select name="match_type"><option value="all" {% if match_type == 'all' %}selected{% endif %}>Όλες</option><option value="exact_full" {% if match_type == 'exact_full' %}selected{% endif %}>Ακριβές match</option><option value="exact_partial" {% if match_type == 'exact_partial' %}selected{% endif %}>Μερικό match</option><option value="broad" {% if match_type == 'broad' %}selected{% endif %}>Child / broad</option></select></label>
-    <button type="submit">Εφαρμογή</button> <a class="button light" href="/signals?profile_id={{ profile_id or '' }}">Καθαρισμός φίλτρων</a>
+    <details class="sidebar-filter-more" {% if amount_from or amount_to or request_date_from or request_date_to or delivery_date_from or delivery_date_to or nuts_code %}open{% endif %}>
+      <summary>Ποσό, ημερομηνίες και περιοχή</summary>
+      <div class="sidebar-filter-more-body">
+        <div class="date-filter-grid">
+          <label class="field">Ποσό από (€)<input type="number" name="amount_from" min="0" step="0.01" value="{{ amount_from }}"></label>
+          <label class="field">Ποσό έως (€)<input type="number" name="amount_to" min="0" step="0.01" value="{{ amount_to }}"></label>
+        </div>
+        <div class="date-filter-grid">
+          <label class="field">Καταχώριση από<input type="date" name="request_date_from" value="{{ request_date_from }}"></label>
+          <label class="field">Καταχώριση έως<input type="date" name="request_date_to" value="{{ request_date_to }}"></label>
+        </div>
+        <div class="date-filter-grid">
+          <label class="field">Εκτιμώμενη ανάγκη από<input type="date" name="delivery_date_from" value="{{ delivery_date_from }}"></label>
+          <label class="field">Εκτιμώμενη ανάγκη έως<input type="date" name="delivery_date_to" value="{{ delivery_date_to }}"></label>
+        </div>
+        <div class="deadline-calendar signal-delivery-calendar" data-signal-calendar data-api-url="/api/signals/insights" data-date-from="delivery_date_from" data-date-to="delivery_date_to">
+          <div class="deadline-calendar-head"><button type="button" data-calendar-prev aria-label="Προηγούμενος μήνας">‹</button><strong data-calendar-month></strong><button type="button" data-calendar-next aria-label="Επόμενος μήνας">›</button></div>
+          <div class="deadline-calendar-weekdays" aria-hidden="true"><span>Δε</span><span>Τρ</span><span>Τε</span><span>Πε</span><span>Πα</span><span>Σα</span><span>Κυ</span></div>
+          <div class="deadline-calendar-days" data-calendar-days role="grid" aria-label="Ημερολόγιο εκτιμώμενων ημερομηνιών ανάγκης"></div>
+        </div>
+        <small class="signal-insights-caption">Μετρά σήματα του επιλεγμένου σταδίου και CPV match.</small>
+        {{ nuts_multi_picker('nuts_code', 'signals-region', 'Έδρα φορέα', nuts_code, nuts_options_grouped, 'Όλες οι περιοχές.', false) }}
+        <button class="signals-map-toggle" type="button" data-signals-map-toggle aria-expanded="true" aria-controls="signals-region-map"><span>Χάρτης περιοχών</span><span class="signals-map-toggle-state" data-map-toggle-state>Εμφανής</span><span class="signals-map-switch" aria-hidden="true"><i></i></span></button>
+        <div class="nuts-map-panel signals-map-panel" id="signals-region-map" data-signals-map data-geojson-url="/static/nuts_level2_greece.geojson" data-api-url="/api/signals/insights">
+          <div class="nuts-map-status" data-map-status role="status" aria-live="polite"></div>
+          <svg class="nuts-map-svg" data-map-svg viewBox="0 0 460 490" role="group" aria-label="Πρώιμα σήματα ανά περιφέρεια NUTS"></svg>
+          <small>Έδρα φορέα · χρωματισμός ανά πλήθος (1–2, 3–9, 10+) · επιλογή περιφέρειας φιλτράρει τη λίστα. Μετρά το επιλεγμένο στάδιο και CPV match.</small>
+        </div>
+      </div>
+    </details>
+    <div class="dashboard-filter-actions"><button type="submit" class="sr-only">Ενημέρωση αποτελεσμάτων</button><span class="filter-feedback" data-signals-filter-feedback role="status" aria-live="polite"></span><a class="button light" href="/signals?profile_id={{ profile_id or 0 }}">Καθαρισμός</a></div>
   </form>
   {% if selected_profile %}<details class="drawer-section"><summary>Τι παρακολουθεί αυτό το προφίλ</summary><strong>{{ selected_profile.name }}</strong><p class="muted">{{ selected_profile.description or 'Δεν έχει συμπληρωθεί περιγραφή.' }}</p><p><a class="button light" href="/profiles/{{ selected_profile.id }}/edit">Επεξεργασία</a></p><div class="profile-summary-grid"><span><strong>{{ profile_summary.cpv_total or 0 }}</strong> CPV</span><span><strong>{{ profile_summary.region_total or 0 }}</strong> περιοχές</span></div></details>{% endif %}
 </aside>
@@ -24,14 +59,61 @@
   <div class="dashboard-topbar">
     <div><span class="eyebrow">ΠΑΡΑΚΟΛΟΥΘΗΣΗ ΖΗΤΗΣΗΣ</span><h1>Πρώιμα σήματα</h1>{% if selected_profile %}<p class="muted">Προβολή προφίλ: <strong>{{ selected_profile.name }}</strong></p>{% else %}<p class="muted">Προβολή όλων των προφίλ</p>{% endif %}</div>
     <div class="actions-row">
-      <label class="button dashboard-sidebar-toggle" for="dashboard-drawer-toggle">Φίλτρα</label>
       <details class="dashboard-action-menu"><summary class="button light">Εισαγωγή ΚΗΜΔΗΣ</summary><div class="dashboard-action-popover">
         <div class="dashboard-action-step"><strong>Εισαγωγή για το προφίλ</strong><form class="stacked-form" method="post" action="/ingest/run"><input type="hidden" name="return_to" value="{{ request.url.path }}{% if request.url.query %}?{{ request.url.query }}{% endif %}"><input type="hidden" name="profile_id" value="{{ profile_id or 0 }}"><label class="field">Ημέρες αναζήτησης<input type="number" name="days" value="3" min="1" max="180"></label><button type="submit">Εισαγωγή για αυτό το προφίλ</button></form></div>
       </div></details>
       <a class="button light" href="/kimdis?view=signals&profile_id={{ profile_id or '' }}">Αναζήτηση ΚΗΜΔΗΣ</a>
     </div>
   </div>
+  <script>
+  (() => {
+    const state = document.getElementById('dashboard-drawer-toggle');
+    const widget = document.querySelector('[data-signals-filter-toggle]');
+    const panel = document.getElementById('signals-filter-drawer');
+    const close = document.querySelector('[data-signals-filter-close]');
+    const form = document.getElementById('signals-filter-form');
+    const feedback = form?.querySelector('[data-signals-filter-feedback]');
+    if (!state || !widget || !panel || !form) return;
+    const setOpen = open => {
+      if (state.checked === open) return;
+      state.checked = open;
+      state.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    state.addEventListener('change', () => {
+      const open = state.checked;
+      widget.setAttribute('aria-expanded', String(open));
+      document.body.classList.toggle('filter-widget-open', open);
+      sessionStorage.setItem('signals-filter-drawer-open', open ? '1' : '0');
+      if (open) requestAnimationFrame(() => panel.querySelector('select')?.focus());
+      else widget.focus();
+    });
+    widget.addEventListener('click', () => setOpen(!state.checked));
+    close?.addEventListener('click', () => setOpen(false));
+    document.addEventListener('keydown', event => { if (event.key === 'Escape' && state.checked) setOpen(false); });
+    window.addEventListener('pagehide', () => {
+      sessionStorage.setItem('signals-filter-drawer-open', state.checked ? '1' : '0');
+      if (state.checked) sessionStorage.setItem('signals-filter-drawer-scroll', String(panel.scrollTop));
+      else sessionStorage.removeItem('signals-filter-drawer-scroll');
+    });
+    if (sessionStorage.getItem('signals-filter-drawer-open') === '1') {
+      setOpen(true);
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        panel.scrollTop = Number(sessionStorage.getItem('signals-filter-drawer-scroll') || 0);
+      }));
+    }
+    let timer;
+    form.querySelectorAll('select, input').forEach(field => {
+      if (!field.name) return;
+      field.addEventListener(field.type === 'search' || field.type === 'number' ? 'input' : 'change', () => {
+        clearTimeout(timer);
+        feedback.textContent = 'Ενημέρωση αποτελεσμάτων…';
+        timer = setTimeout(() => form.requestSubmit(), field.type === 'search' ? 450 : 300);
+      });
+    });
+  })();
+  </script>
 
+  <script src="/static/signals-insights.js" defer></script>
   <nav class="dashboard-view-switch" aria-label="Ενότητα dashboard"><a href="/?profile_id={{ profile_id or 0 }}" title="Ενεργοί ή χωρίς γνωστή προθεσμία"><span>Διαγωνισμοί</span> <span class="count-pill">{{ active_notice_count }}</span></a><a class="active" href="/signals?profile_id={{ profile_id or 0 }}">Πρώιμα σήματα <span class="count-pill">{{ stage_counts.active }}</span></a></nav>
   <form class="results-search-form" method="get" action="/signals" role="search" data-live-search>
     {% for name, value in request.query_params.multi_items() if name not in ('q', 'page', 'job_id', 'job_created') %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
@@ -58,12 +140,12 @@
   </script>
   <div class="tabs profile-tabs">{% if request.state.current_user.is_admin %}<a class="{% if not profile_id %}active{% endif %}" href="/signals?profile_id=0">Όλα τα προφίλ</a>{% endif %}{% for profile in profiles %}<a class="{% if profile_id == profile.id %}active{% endif %}" href="/signals?profile_id={{ profile.id }}">{{ profile.name }}</a>{% endfor %}</div>
   <div class="notice"><strong>Πρώιμα σήματα είναι αιτήματα, όχι διαγωνισμοί.</strong> Όταν εντοπιστεί συνδεδεμένος PROC, ο διαγωνισμός εμφανίζεται χωριστά.</div>
-  <nav class="match-filter-bar" aria-label="Στάδιο πρώιμου σήματος"><strong>Στάδιο</strong>{% for key, label in [('active', 'Ενεργά'), ('initial', 'Νέα αιτήματα'), ('approved', 'Εγκεκριμένα'), ('converted', 'Έγιναν διαγωνισμοί'), ('cancelled', 'Ματαιωμένα'), ('all', 'Όλα')] %}<a class="{{ 'active' if stage == key else '' }}" href="/signals?profile_id={{ profile_id or '' }}&stage={{ key }}&proc_status=all&match_type={{ match_type }}&q={{ q|urlencode }}">{{ label }} <span>{{ stage_counts.get(key, 0) }}</span></a>{% endfor %}</nav>
+  <nav class="match-filter-bar" aria-label="Στάδιο πρώιμου σήματος"><strong>Στάδιο</strong>{% for key, label in [('active', 'Ενεργά'), ('initial', 'Νέα αιτήματα'), ('approved', 'Εγκεκριμένα'), ('converted', 'Έγιναν διαγωνισμοί'), ('cancelled', 'Ματαιωμένα'), ('all', 'Όλα')] %}<a class="{{ 'active' if stage == key else '' }}" href="{{ page_url(1, stage=key, proc_status='all') }}">{{ label }} <span>{{ stage_counts.get(key, 0) }}</span></a>{% endfor %}</nav>
   {% if stage in ['converted', 'all'] %}
   <nav class="match-filter-bar proc-status-filter" aria-label="Κατάσταση συνδεδεμένων διαγωνισμών">
     <strong>Συνδεδεμένος διαγωνισμός</strong>
     {% for key, label in [('all', 'Όλα'), ('active', 'Έχουν ενεργό'), ('expired', 'Έχουν λήξει'), ('cancelled', 'Έχουν ακυρωθεί'), ('pending', 'Σε αναμονή')] %}
-      <a class="{{ 'active' if proc_status == key else '' }}" href="/signals?profile_id={{ profile_id or '' }}&stage={{ stage }}&proc_status={{ key }}&match_type={{ match_type }}&q={{ q|urlencode }}">{{ label }} <span>{{ proc_status_counts.get(key, 0) }}</span></a>
+      <a class="{{ 'active' if proc_status == key else '' }}" href="{{ page_url(1, proc_status=key) }}">{{ label }} <span>{{ proc_status_counts.get(key, 0) }}</span></a>
     {% endfor %}
   </nav>
   <p class="subtle-note proc-filter-help">Τα πλήθη αφορούν αιτήματα REQ. Μετρούν ως ενεργά όταν τουλάχιστον ένας συνδεδεμένος διαγωνισμός είναι ενεργός ή χωρίς γνωστή προθεσμία. Η λήξη αφορά τον διαγωνισμό.</p>
