@@ -1,6 +1,21 @@
 from app.config import get_settings
 from app.main import _LOGIN_FAILURES, _login_is_rate_limited, _record_login_failure, csrf_token
 from app.services.auth import verify_csrf_token
+from pathlib import Path
+
+
+def test_dynamic_post_forms_keep_csrf_protection():
+    template = Path('app/templates/base.html').read_text(encoding='utf-8')
+    assert 'function protectForm(form)' in template
+    assert "document.addEventListener('submit'" in template
+    assert '}, true);' in template
+    assert 'new MutationObserver' in template
+    assert "node.querySelectorAll('form').forEach(protectForm)" in template
+
+
+def test_restored_job_does_not_redirect_to_previous_profile():
+    template = Path('app/templates/base.html').read_text(encoding='utf-8')
+    assert template.count('if (completeUrl && !restored)') == 2
 
 
 class _Client:

@@ -490,14 +490,29 @@
 (function () {
   const token = document.querySelector('meta[name="csrf-token"]')?.getAttribute('content') || '';
   if (!token) return;
-  document.querySelectorAll('form[method="post"], form[method="POST"]').forEach(function (form) {
+  function protectForm(form) {
+    if (form.method.toLowerCase() !== 'post') return;
     if (form.querySelector('input[name="csrf_token"]')) return;
     const input = document.createElement('input');
     input.type = 'hidden';
     input.name = 'csrf_token';
     input.value = token;
     form.prepend(input);
-  });
+  }
+  document.querySelectorAll('form').forEach(protectForm);
+  // Capture submission before any AJAX handler serializes a newly inserted form.
+  document.addEventListener('submit', function (event) {
+    if (event.target instanceof HTMLFormElement) protectForm(event.target);
+  }, true);
+  new MutationObserver(function (records) {
+    records.forEach(function (record) {
+      record.addedNodes.forEach(function (node) {
+        if (!(node instanceof Element)) return;
+        if (node instanceof HTMLFormElement) protectForm(node);
+        node.querySelectorAll('form').forEach(protectForm);
+      });
+    });
+  }).observe(document.body, { childList: true, subtree: true });
 })();
 
 (function () {
@@ -672,7 +687,7 @@
               : 'Τα αποτελέσματα θα ανανεωθούν μόλις ολοκληρωθεί όλη η διαδικασία.';
             if (state.result?.backfill_job) {
               const completeUrl = box.getAttribute('data-complete-url');
-              if (completeUrl) {
+              if (completeUrl && !restored) {
                 window.setTimeout(function () { window.location.assign(completeUrl); }, 400);
                 return;
               }
@@ -690,7 +705,7 @@
             detail.textContent = 'Τα ενημερωμένα αποτελέσματα είναι τώρα διαθέσιμα.';
           }
           const completeUrl = box.getAttribute('data-complete-url');
-          if (completeUrl) {
+          if (completeUrl && !restored) {
             window.setTimeout(function () { window.location.assign(completeUrl); }, 1200);
           } else {
             window.setTimeout(function () { box.remove(); }, 8000);
